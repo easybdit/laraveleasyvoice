@@ -30,8 +30,15 @@ class OpenAiSttProvider implements SpeechToTextProvider
         $url = rtrim($this->config['url'] ?? '', '/').'/audio/transcriptions';
 
         try {
-            $response = Http::timeout((int) ($this->config['timeout'] ?? 60))
-                ->withToken($this->config['api_key'] ?? '')
+            $http = Http::timeout((int) ($this->config['timeout'] ?? 60));
+
+            // A local OpenAI-compatible server often needs no key; an
+            // empty "Bearer " header is then left out, not sent.
+            if (trim((string) ($this->config['api_key'] ?? '')) !== '') {
+                $http = $http->withToken((string) $this->config['api_key']);
+            }
+
+            $response = $http
                 ->retry((int) ($this->config['retries'] ?? 2), (int) ($this->config['retry_sleep_ms'] ?? 250))
                 ->attach('file', file_get_contents($audioFilePath), basename($audioFilePath))
                 ->post($url, array_filter([
