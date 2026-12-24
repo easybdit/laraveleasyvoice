@@ -560,6 +560,111 @@ class VoiceAgent
      * synthesis failure never prevents the exchange from being recorded.
      */
     /**
+     * Queues a turn instead of running it now: the audio is copied to
+     * voice.storage.disk and a ProcessVoiceTurn job runs handleTurn() on
+     * a queue worker. Returns the turn's idempotency key - the handle for
+     * turnStatus(). Pass $options['idempotency_key'] to choose it (a
+     * client retry with the same key is then safe); otherwise one is
+     * made.
+     *
+     * Only $options['stt'] / $options['tts'] travel with the job; the
+     * agent itself is rebuilt from its registered factory in the worker.
+     */
+    public function queueTurn(VoiceSession $session, string $audioFilePath, array $options = []): string
+    {
+        if (! is_file($audioFilePath)) {
+            throw new \InvalidArgumentException("Audio file not found: {$audioFilePath}");
+        }
+
+        $session->refresh();
+
+        if ($session->status !== 'active') {
+            throw new VoiceException("Voice session #{$session->id} is not active.");
+        }
+
+        $key = $options['idempotency_key'] ?? null;
+        $key = is_string($key) && $key !== '' ? $key : (string) \Illuminate\Support\Str::uuid();
+
+        $extension = strtolower(pathinfo($audioFilePath, PATHINFO_EXTENSION)) ?: 'webm';
+        $stored = "voice/{$session->id}/incoming/".sha1($key).".{$extension}";
+
+        $disk = \Illuminate\Support\Facades\Storage::disk(config('voice.storage.disk', 'local'));
+
+        // A retry of a key that is already queued or done must not queue
+        // a second job.
+        if ($disk->exists($stored) || VoiceTurn::query()->where('voice_session_id', $session->id)->where('idempotency_key', $key)->exists()) {
+            return $key;
+        }
+
+        $disk->put($stored, (string) file_get_contents($audioFilePath));
+
+        $job = new \EasyAI\LaravelVoice\Jobs\ProcessVoiceTurn(
+            (int) $session->id,
+            $stored,
+            $key,
+            array_intersect_key($options, ['stt' => true, 'tts' => true]),
+        );
+
+        if ($connection = config('voice.queue.connection')) {
+            $job->onConnection($connection);
+        }
+
+        if ($queue = config('voice.queue.queue')) {
+            $job->onQueue($queue);
+        }
+
+        dispatch($job);
+
+        return $key;
+    }
+
+    /**
+     * Where a queued (or any keyed) turn is:
+     *   queued     - waiting for a worker
+     *   processing - a worker is on it
+     *   completed  - 'turn' is the assistant turn (audio_path may be null
+     *                if only TTS failed, same as handleTurn())
+     *   failed     - 'error' says why
+     *   unknown    - no turn and no queued audio for this key
+     *
+     * @return array{status: string, turn?: VoiceTurn, error?: string}
+     */
+    public static function turnStatus(VoiceSession $session, string $idempotencyKey): array
+    {
+        $userTurn = VoiceTurn::query()
+            ->where('voice_session_id', $session->id)
+            ->where('idempotency_key', $idempotencyKey)
+            ->first();
+
+        if ($userTurn === null) {
+            $disk = \Illuminate\Support\Facades\Storage::disk(config('voice.storage.disk', 'local'));
+            $queued = collect($disk->files("voice/{$session->id}/incoming"))
+                ->contains(fn ($file) => str_starts_with(basename($file), sha1($idempotencyKey).'.'));
+
+            return ['status' => $queued ? 'queued' : 'unknown'];
+        }
+
+        if ($userTurn->status === 'failed') {
+            return ['status' => 'failed', 'error' => (string) ($userTurn->error_message ?: 'Speech-to-text failed.')];
+        }
+
+        if ($userTurn->status !== 'completed') {
+            return ['status' => 'processing'];
+        }
+
+        $assistantTurn = VoiceTurn::query()
+            ->where('voice_session_id', $session->id)
+            ->where('sequence', $userTurn->sequence + 1)
+            ->first();
+
+        return match ($assistantTurn?->status) {
+            'completed' => ['status' => 'completed', 'turn' => $assistantTurn],
+            'failed' => ['status' => 'failed', 'error' => (string) ($assistantTurn->error_message ?: 'The reply failed.')],
+            default => ['status' => 'processing'],
+        };
+    }
+
+    /**
      * One TTS request for the whole reply, or - with speakInChunks() on
      * and a reply longer than the limit - one request per piece, joined.
      */

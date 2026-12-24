@@ -304,6 +304,27 @@ return [
 
     /*
     |--------------------------------------------------------------------
+    | Queued turns (opt-in)
+    |--------------------------------------------------------------------
+    |
+    | VoiceAgent::queueTurn() always works. 'enabled' only controls the
+    | HTTP API: with it on, POST /voice/sessions/{id}/turns accepts
+    | async=1 and answers 202 at once, and the caller polls
+    | GET /voice/sessions/{id}/queued-turns/{key}. Needs a running queue
+    | worker. 'timeout' should be above your slowest turn (see the
+    | stale turn recovery note below).
+    |
+    */
+    'queue' => [
+        'enabled' => env('VOICE_QUEUE_ENABLED', false),
+        'connection' => env('VOICE_QUEUE_CONNECTION'),
+        'queue' => env('VOICE_QUEUE_NAME'),
+        'tries' => env('VOICE_QUEUE_TRIES', 1),
+        'timeout' => env('VOICE_QUEUE_TIMEOUT', 600),
+    ],
+
+    /*
+    |--------------------------------------------------------------------
     | Stale turn recovery
     |--------------------------------------------------------------------
     |
