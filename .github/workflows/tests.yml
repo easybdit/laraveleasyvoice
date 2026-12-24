@@ -126,3 +126,14 @@ jobs:
           node-version: '22'
       - run: node --check resources/js/voice-widget.js && node --check resources/js/voice-realtime.js && node --check resources/js/voice-realtime-deepgram.js
       - run: node --test tests/js/*.test.js
+
+  asterisk-agi:
+    name: Asterisk AGI script (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m py_compile resources/asterisk/voice-agent.agi
+      - run: python -W error::ResourceWarning -m unittest discover -s tests/agi -v

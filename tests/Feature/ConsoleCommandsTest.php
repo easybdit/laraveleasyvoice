@@ -143,6 +143,23 @@ class ConsoleCommandsTest extends TestCase
         $this->assertStringContainsString('Missing tables: voice_memories', $out);
     }
 
+    public function test_doctor_checks_the_telephony_settings(): void
+    {
+        config(['voice.telephony.enabled' => true, 'voice.telephony.token' => '', 'voice.telephony.agent' => 'ghost']);
+
+        [$code, $out] = $this->doctor();
+
+        $this->assertSame(1, $code);
+        $this->assertStringContainsString('VOICE_TELEPHONY_TOKEN is empty', $out);
+        $this->assertStringContainsString('No PBX IP allow-list', $out);
+        $this->assertStringContainsString('VOICE_TELEPHONY_AGENT [ghost] is not a registered agent', $out);
+
+        config(['voice.telephony.token' => 'short', 'voice.telephony.allowed_ips' => '10.0.0.5', 'voice.telephony.agent' => null]);
+        [, $out] = $this->doctor();
+        $this->assertStringContainsString('is short (5 characters)', $out);
+        $this->assertStringContainsString('PBX IP allow-list: 10.0.0.5', $out);
+    }
+
     protected function seedUsage(): void
     {
         foreach ([['helpdesk', 60000, 0.01], ['helpdesk', 30000, 0.02], ['sales', 120000, null]] as [$agent, $stt, $cost]) {

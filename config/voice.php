@@ -304,6 +304,49 @@ return [
 
     /*
     |--------------------------------------------------------------------
+    | Telephony (opt-in) - your own PBX (Asterisk / FreeSWITCH)
+    |--------------------------------------------------------------------
+    |
+    | Off by default. When on, /voice/telephony/* lets a PBX script (the
+    | shipped resources/asterisk/voice-agent.agi) run phone calls through
+    | a voice agent: the PBX records the caller, posts the audio, plays
+    | the reply. These routes do NOT use web sessions or 'auth': the PBX
+    | proves itself with a shared Bearer token (required - with no token
+    | set, every request is refused) and, optionally, its IP address.
+    |
+    | A phone session has no Laravel user. Its guest_token is a hash of
+    | the caller's number (so memory tools work across calls), and the
+    | number itself is kept in the session's metadata['caller'] for your
+    | tools, unless 'store_caller_number' is false. Your Gate abilities
+    | must accept a guest (fn (?User $user) => ...) for tools to run.
+    |
+    | Telling callers that the call is processed by an automated system
+    | (and recorded, if you keep audio) is your application's duty - put
+    | it in 'greeting'.
+    |
+    */
+    'telephony' => [
+        'enabled' => env('VOICE_TELEPHONY_ENABLED', false),
+        'prefix' => env('VOICE_TELEPHONY_PREFIX', 'voice/telephony'),
+        'token' => env('VOICE_TELEPHONY_TOKEN'),
+        // Comma-separated, e.g. "10.0.0.5,10.0.0.6". Empty = any address
+        // that has the token.
+        'allowed_ips' => env('VOICE_TELEPHONY_ALLOWED_IPS', ''),
+        'throttle' => env('VOICE_TELEPHONY_THROTTLE', '120,1'),
+        'agent' => env('VOICE_TELEPHONY_AGENT'),
+        'greeting' => env('VOICE_TELEPHONY_GREETING'),
+        'language' => env('VOICE_TELEPHONY_LANGUAGE'),
+        // Where the PBX should send a caller who asks for a person (the
+        // transfer_to_human tool), e.g. "SIP/support" or an extension.
+        'transfer_to' => env('VOICE_TELEPHONY_TRANSFER_TO'),
+        'store_caller_number' => env('VOICE_TELEPHONY_STORE_CALLER', true),
+        // Extra TTS options for phone replies, e.g. ['format' => 'wav'].
+        'tts_options' => [],
+        'max_upload_kb' => env('VOICE_TELEPHONY_MAX_UPLOAD_KB', 10240),
+    ],
+
+    /*
+    |--------------------------------------------------------------------
     | Queued turns (opt-in)
     |--------------------------------------------------------------------
     |

@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## v0.5.0 — 2026-12-24
+
+Opt-in: nothing changes unless `VOICE_TELEPHONY_ENABLED=true`.
+
+### ✨ Phone calls through your own PBX
+
+- **`/voice/telephony/*`**: start a call, send a caller turn (audio in, reply text + audio URL out, plus `hangup` / `transfer_to`), fetch audio, end the call. Behind its own middleware (`VerifyTelephonyRequest`): a shared Bearer token compared in constant time (no token configured = everything refused), an optional IP allow-list, its own throttle; no web session, no `auth`. The token reaches only `phone`-channel sessions, never a web user's.
+- **Phone sessions**: `channel = phone`, the caller's number (normalized) in `metadata['caller']` for your tools (`VOICE_TELEPHONY_STORE_CALLER=false` to leave it out), and a `guest_token` that is an HMAC of the number, so the memory tools recognize a caller who phones again. Optional spoken greeting, default agent and language.
+- **New tools**: `EndCallTool` (the agent ends the call after saying goodbye) and `TransferToHumanTool` (records the reason, fires `HandoffRequested`, the PBX dials `VOICE_TELEPHONY_TRANSFER_TO`).
+- **`resources/asterisk/voice-agent.agi`** (Python 3, standard library only) and an example dialplan, published with `--tag=voice-asterisk`. It records each caller sentence with Asterisk's silence detection, never sends a silent recording to STT (two silent turns: goodbye and hang up), posts each turn with an `Idempotency-Key` (one retry on a 5xx), converts the reply to 8 kHz WAV with ffmpeg or sox, never sends the token to another host, ends the session when the caller hangs up, and reads its settings from `voice-agent.conf` in Asterisk's own config directory (`AST_CONFIG_DIR`).
+
+- **`voice:doctor`** checks the telephony settings when it is on: token set and long enough, IP allow-list, the default agent registered.
+
+### 🧪 Tested
+
+- 19 PHP tests for the endpoints (token, IP list, session isolation, greeting, turns, end/transfer tools, Gate refusing a guest, idempotent retry, turn limit, errors) 1 doctor test, and 12 Python tests for the AGI script against a fake Asterisk and a fake app (239 PHP tests in all).
+- **End to end on a real Asterisk 22** with calls placed through Local channels and a scripted caller, against a real Laravel app with fake AI/speech providers: a two-turn Bangla call ending with `end_call`, a caller hanging up mid-call, a transfer to a human extension, a silent caller. This found and fixed one bug before release: Asterisk's SIGHUP on hang-up killed the script before it could end the session; the script now ignores SIGHUP and sees the hang-up in the next command's result.
+- Not yet tried with a real SIP trunk and handset.
+
+
 ## v0.4.0 — 2026-12-24
 
 Everything new is opt-in, and the fixes only change things that were already failing. Upgrading changes nothing else. Run `php artisan voice:doctor` after upgrading.
