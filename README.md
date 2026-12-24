@@ -1,34 +1,72 @@
-<h1 align="center">LaravelEasyVoice</h1>
+<h1 align="center">Laravel Easy Voice</h1>
 
 <p align="center">
-  <strong>AI voice agents for Laravel, built on top of LaravelEasyAI.</strong><br>
-  Speech-to-text, text-to-speech, voice sessions, and voice-enabled tool-calling agents.
+  <strong>Voice AI agents for Laravel.</strong><br>
+  Speech-to-text, text-to-speech and tool-calling voice agents, on top of <a href="https://github.com/easybdit/laraveleasyai">Laravel Easy AI</a>.
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/packagist/v/easybdit/laraveleasyvoice.svg?style=flat-square&label=version" alt="Latest Version">
+  <a href="https://packagist.org/packages/easybdit/laraveleasyvoice"><img src="https://img.shields.io/packagist/v/easybdit/laraveleasyvoice.svg?style=flat-square&label=version" alt="Latest Version"></a>
+  <a href="https://github.com/easybdit/laraveleasyvoice/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/easybdit/laraveleasyvoice/tests.yml?branch=main&style=flat-square&label=tests" alt="Tests"></a>
   <img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License">
   <img src="https://img.shields.io/badge/php-%5E8.1-777bb4?style=flat-square" alt="PHP Version">
+  <img src="https://img.shields.io/badge/laravel-10%E2%80%9313-ff2d20?style=flat-square" alt="Laravel 10-13">
 </p>
 
-<p align="center">
-  Built by <a href="https://www.easyit.com.bd">Easy IT</a>
-</p>
+<p align="center">Built by <a href="https://www.easyit.com.bd">Easy IT</a></p>
 
 ---
 
-> **v0.3.0 is published on Packagist.** This README documents what's actually implemented today. See [CHANGELOG.md](CHANGELOG.md) for the phase-by-phase build history and the reasoning behind each design decision — `main` accumulates changes across several phases before each version tag, rather than tagging every phase.
+**Laravel Easy Voice** (`easybdit/laraveleasyvoice`) lets a Laravel app talk and listen. A caller speaks; the package turns the speech into text, lets an AI agent answer (and call your own PHP functions as tools, behind Laravel Gates), turns the answer back into speech and stores every turn. It works with **OpenAI, Deepgram, ElevenLabs, Azure, Google, Groq** or **your own speech server**, speaks **Bangla** (Bangladeshi bn-BD voices through Azure), and comes with an HTTP API, a queue mode, a browser widget and realtime tokens. The AI part (OpenAI, Anthropic Claude, Gemini, Groq, DeepSeek, Together, Ollama, ...) comes from [Laravel Easy AI](https://github.com/easybdit/laraveleasyai).
 
-## Why LaravelEasyVoice?
+## How it works
 
-[easybdit/laraveleasyai](https://github.com/easybdit/laraveleasyai) already gives Laravel a unified LLM interface, tool-calling, RAG, and conversation memory. It has no speech capability worth building on — its STT/TTS is a single blocking, OpenAI-only HTTP call, outside its own stable provider contract, with no session model, no events, and no authorization layer for tool calls. LaravelEasyVoice adds the voice-specific layer on top of it — STT/TTS provider abstraction, voice sessions and turns, an event system, and mandatory tool authorization — without reimplementing anything LaravelEasyAI already does well.
+1. The caller's audio arrives (the browser widget, your own upload, or a queued job).
+2. **Speech-to-text** turns it into text, in the caller's language.
+3. The **agent** (Laravel Easy AI) reads the conversation so far and answers. It may call your **tools** first - each one checked by a Laravel Gate.
+4. **Text-to-speech** turns the answer into audio (long answers piece by piece, if you want).
+5. Both turns are saved (`voice_sessions`, `voice_turns`) with timing, tokens and cost; events fire at each step.
+6. The caller gets the text and a private audio URL.
+
+## Contents
+
+[Install](#install) · [Quick start](#quick-start) · [Providers](#providers) · [Bangla](#bangla-voice-agent) · [Agent options](#agent-options) · [HTTP API](#http-api-opt-in) · [Queued turns](#queued-turns-opt-in) · [Long replies](#long-replies-spoken-in-pieces-opt-in) · [Browser widget](#browser-widget) · [Realtime](#realtime-voice) · [Cookbook](#cookbook) · [Events](#events) · [Usage and cost](#usage-and-cost) · [Doctor](#setup-check-voicedoctor) · [Security](#security--trust) · [Testing](#testing) · [FAQ](#faq)
+
+## Install
+
+```bash
+composer require easybdit/laraveleasyvoice
+php artisan voice:install     # publishes config, runs migrations, asks for keys
+php artisan voice:doctor      # checks the setup and says what to fix
+```
+
+By hand instead: `php artisan vendor:publish --tag=voice-config && php artisan migrate`.
+
+**Requirements:** PHP 8.1+, Laravel 10-13 (tested in CI on each), and [`easybdit/laraveleasyai`](https://github.com/easybdit/laraveleasyai) `^2.21`, which is installed with it. The package has no LLM code of its own; `^2.21` is needed for correct token/cost totals on tool-calling turns.
+
+<details>
+<summary>Developing this package next to a local Laravel Easy AI checkout</summary>
+
+Add a path repository to your own (uncommitted) local composer config rather than to this package's `composer.json`, so a real install for anyone else is never affected:
+
+```json
+"repositories": [
+    { "type": "path", "url": "../path/to/laraveleasyai", "options": { "symlink": true } }
+]
+```
+</details>
+
+## Quick start
 
 ```php
-// Register an agent once (e.g. in a service provider's boot()) — never in
+use EasyAI\LaravelVoice\Agent\AuthorizedTool;
+use EasyAI\LaravelVoice\Facades\Voice;
+
+// Register an agent once, in a service provider's boot() - never in
 // config/voice.php, since tool handlers are closures.
 Voice::registerAgent('receptionist', function ($agent) {
     $agent->stt('openai')->tts('openai')->llm('openai')
-        ->systemPrompt('You are a friendly front-desk receptionist.')
+        ->systemPrompt('You are a friendly front-desk receptionist. Keep replies short - they are spoken aloud.')
         ->tools([
             AuthorizedTool::make(
                 name: 'check_appointment',
@@ -50,235 +88,48 @@ $assistantTurn = $agent->handleTurn($session, $uploadedAudioPath);
 // $assistantTurn->audio_path  -> synthesized speech, on your private disk
 ```
 
-## Requirements
+## Providers
 
-- PHP ^8.1
-- Laravel 9–13 (`illuminate/support`, `illuminate/http`)
-- [`easybdit/laraveleasyai`](https://github.com/easybdit/laraveleasyai) `^2.21` — required, not optional. This package has no LLM logic of its own. `^2.21` specifically (not just any `^2.x`) is needed for accurate token/cost accounting on multi-step tool-calling turns — see the `Analytics\VoiceUsage` note below.
+Pick a provider per agent (`->stt('groq')->tts('azure')`) or set the default with `VOICE_STT_PROVIDER` / `VOICE_TTS_PROVIDER`. Mix freely.
 
-## Installation
+| Name | Speech-to-text | Text-to-speech | Key (`.env`) | Good for |
+|---|:-:|:-:|---|---|
+| `openai` | ✓ | ✓ | `VOICE_OPENAI_API_KEY` (or `OPENAI_API_KEY`) | the default; see the [shutdown note](#openai-speech-model-shutdowns) |
+| `deepgram` | ✓ | ✓ | `VOICE_DEEPGRAM_API_KEY` | fast STT, Aura voices |
+| `elevenlabs` | | ✓ | `VOICE_ELEVENLABS_API_KEY` + `VOICE_ELEVENLABS_VOICE_ID` | natural voices, multilingual model |
+| `azure` | | ✓ | `VOICE_AZURE_SPEECH_KEY` + `VOICE_AZURE_SPEECH_REGION` | **Bangla bn-BD voices** (Nabanita, Pradeep) |
+| `google` | ✓ | ✓ | `VOICE_GOOGLE_API_KEY` | bn-BD speech recognition, bn-IN voices |
+| `groq` | ✓ | | `VOICE_GROQ_API_KEY` (or `GROQ_API_KEY`) | very fast, cheap Whisper |
+| `local` | ✓ | ✓ | none needed | your own server - no audio leaves your network |
 
-```bash
-composer require easybdit/laraveleasyvoice
-php artisan voice:install
+**Your own server or any proxy.** Any OpenAI-compatible speech server works (for example [Speaches](https://github.com/speaches-ai/speaches) with faster-whisper, or openedai-speech): set `VOICE_LOCAL_STT_URL`, `VOICE_LOCAL_STT_MODEL`, `VOICE_LOCAL_TTS_URL`, `VOICE_LOCAL_TTS_MODEL`, `VOICE_LOCAL_TTS_VOICE`. No `Authorization` header is sent when the key is empty. To add more, give a config entry its type with `'driver'`:
+
+```php
+// config/voice.php, under 'stt' => ['providers' => [...]]
+'office-whisper' => [
+    'driver' => 'openai',            // openai | deepgram | google  (TTS: openai | deepgram | elevenlabs | azure | google)
+    'url' => 'http://10.0.0.5:8000/v1',
+    'model' => 'Systran/faster-whisper-medium',
+],
 ```
 
-`voice:install` publishes `config/voice.php`, runs migrations (with your confirmation), configures your OpenAI key (reusing `OPENAI_API_KEY` automatically if LaravelEasyAI already set one — no need to enter it twice), optionally asks for a Deepgram key too (skip it if you only plan to use OpenAI for STT), and asks whether to turn on the HTTP API. Prefer to do it by hand instead:
+Fully custom providers still work through Laravel's manager: `app(SpeechToTextManager::class)->extend('mine', fn () => new MySttProvider(...))`.
 
-```bash
-composer require easybdit/laraveleasyvoice
-php artisan vendor:publish --tag=voice-config
-php artisan migrate
-```
-
-`easybdit/laraveleasyai` is a required dependency and is pulled in automatically from Packagist.
+Every provider checks what it can before any network call - a missing or **empty** file, an oversized file or text, a missing key - and throws `\InvalidArgumentException`. After the call, a non-2xx answer is a `ProviderException` and a timeout/DNS failure is a `ConnectionException`; neither includes your key.
 
 <details>
-<summary>Developing this package alongside a local LaravelEasyAI checkout</summary>
+<summary>Provider notes (Google, Azure, Groq)</summary>
 
-Add a path repository to your own (uncommitted) local composer config rather than to this package's `composer.json`, so a real install for anyone else is never affected:
+- **Google STT** uses the synchronous `speech:recognize` endpoint: about one minute and 10 MB per turn, which fits one spoken turn. The encoding comes from the file extension (wav, flac, webm, ogg, mp3); `.m4a` is refused before any call. Opus audio is sent as 48 kHz (`VOICE_GOOGLE_STT_SAMPLE_RATE`). The usage counters record Google's billed time.
+- **Google TTS** counts its 5000 limit in **bytes**, not letters - Bangla is three bytes a letter, so about 1,600 Bangla letters fit. Use [`speakInChunks()`](#long-replies-spoken-in-pieces-opt-in) for longer replies.
+- **Azure TTS** builds SSML for you and XML-escapes the text, so a reply containing `<` or `&` cannot break it. `voice.tts.providers.azure.voices` maps a language to a voice; `voice` overrides it per call.
+- **Groq** uses the OpenAI provider class with Groq's URL (`whisper-large-v3-turbo` by default).
+- **Whisper-style** endpoints (`openai`, `groq`, `local`) take a two-letter language; `bn-BD` is sent as `bn`.
 
-```json
-"repositories": [
-    { "type": "path", "url": "../path/to/laraveleasyai", "options": { "symlink": true } }
-]
-```
 </details>
 
-## What's implemented today
-
-- **`Voice::stt($driver)` / `Voice::tts($driver)`** — provider-agnostic speech contracts (`SpeechToTextProvider`, `TextToSpeechProvider`), with OpenAI (STT+TTS), Deepgram (STT+TTS), and ElevenLabs (TTS) implementations.
-- **`Voice::registerAgent()` / `Voice::agent()`** — named, reusable voice agents that wire STT → LaravelEasyAI's `AI::provider()->tools()->run()` agent loop → TTS into one call.
-- **Sessions & turns** (`voice_sessions`, `voice_turns`) — persisted history per caller, with token/latency accounting on the session.
-- **Events** — `SessionStarted`, `SessionEnded`, `SpeechTranscribed`, `ToolCallStarted`, `ToolCallCompleted`, `ResponseSynthesized`, `VoiceError`, all fired through Laravel's own `Event` facade.
-- **`AuthorizedTool`** — a tool wrapper that structurally requires a `Gate` ability check before its handler ever runs, failing closed on denial or an undecidable guest check.
-- **HTTP routes (opt-in)** — `POST /voice/sessions`, `POST /voice/sessions/{id}/end`, `POST /voice/sessions/{id}/turns` (audio in, transcript + audio URL out), `GET /voice/sessions/{id}/turns/{turn}/audio`. See below.
-- **`php artisan voice:install`** — guided setup: publishes config/migrations, configures the OpenAI key, asks about the HTTP API.
-- **Streaming text responses (opt-in)** — `VoiceAgent::streamResponses()` fires a `ResponseChunkReceived` event per delta as the LLM's reply streams in, for showing text progressively before the full turn (including TTS) finishes.
-- **Multi-tenancy wiring** — `voice.routes.tenant_resolver` resolves the caller's tenant per request; every session-scoped HTTP route enforces it via `VoiceSession::isOwnedBy()`.
-- **Tool tiers** — `AuthorizedTool::make(..., tier: 'destructive')` (`read`/`write`/`destructive`/`privileged`) surfaces on `ToolCallStarted`/`ToolCallCompleted` for auditing, alongside the `Gate` check that actually authorizes the call.
-- **Chat-history mirroring (opt-in)** — link a session to an existing `ai_chat_sessions` row (`chat_session_id`) and every turn is also written to `ai_chat_messages`, so a voice call and a text chat can share one transcript.
-- **`Analytics\VoiceUsage`** — a query service over `voice_sessions`/`voice_turns` for aggregate or per-session usage (STT/TTS duration, tokens, estimated cost, latency), for building your own admin view or a future billing layer. Token/cost totals are summed across *every* real LLM call a turn makes, including the intermediate step(s) of a tool-calling turn, not just the final answer — this relies on `easybdit/laraveleasyai` v2.21.0's own per-step `$onStep` callback on `AIProviderInterface::run()` (this package consumes that callback; it isn't this package's own API). `estimated_cost` stays `null`, never a fabricated `0`, whenever no step in a turn has a configured `ai.pricing` rate.
-- **Human handoff** — `VoiceAgent::requestHandoff()`/`completeHandoff()` fire `HandoffRequested`/`HandoffCompleted` events for notifying a human agent through whatever channel you already use.
-- **Cross-session memory (opt-in tools)** — `RememberFactTool`/`RecallFactTool` give an agent a small per-caller key-value fact store that survives across separate sessions, gated by the same `Gate`-based authorization as any other tool.
-- **Browser widget** (`voice-widget.js`, opt-in, zero dependencies) — a small vanilla-JS client for the HTTP API: start a session, record with `MediaRecorder`, upload the turn, play the reply, live mic/playback level meters, upload progress. See "Browser voice agent" in the Cookbook below.
-- **Realtime voice, browser-direct, provider-selectable (opt-in)** — `voice.realtime.default`/`voice.realtime.providers.<name>`, same pattern as `voice.stt`/`voice.tts`. `/voice/realtime/token` mints a short-lived token server-side, live-verified against both **OpenAI** and **Deepgram** real accounts. Each provider has its own browser client, since the two protocols are genuinely different transports: `voice-realtime.js` (`VoiceRealtimeSession`) speaks OpenAI's WebRTC + its own event schema; `voice-realtime-deepgram.js` (`VoiceRealtimeDeepgramSession`) speaks Deepgram's raw WebSocket + linear16 PCM protocol, hand-rolled and grounded in Deepgram's own official SDK source rather than prose docs alone. Both open the connection directly from the browser (Laravel is never in the audio path) and expose an `interrupt()` control. Requesting an unsupported provider fails clearly (422) rather than silently misconnecting. Neither browser connection can be exercised by this package's test suite — see "Realtime voice" in the Cookbook for the honest testing caveat, and its "why a second provider isn't just a config entry" for what a *third* provider would actually need.
-- **`RealtimeVoiceProvider`/`RealtimeConnection`** — design-stage contracts only, not implemented by anything yet (the browser-direct clients above don't need them for OpenAI/Deepgram specifically). See "Not implemented yet" below.
-
-With this, every item in the original v0.1 scope is implemented — see [CHANGELOG.md](CHANGELOG.md) for the full build history.
-
-## HTTP API (opt-in, off by default)
-
-```env
-VOICE_ROUTES_ENABLED=true
-```
-
-With that set, the routes above run under `['web', 'auth']` by default — every request triggers billed STT/LLM/TTS calls, so there is no guest-open default. A request:
-
-```
-POST /voice/sessions          {"agent": "receptionist"}          -> {"id": 1, "agent": "receptionist", "status": "active"}
-POST /voice/sessions/1/turns  multipart: audio=<file>             -> {"id": 5, "transcript": "...", "audio_url": "...", "tool_calls": [...]}
-GET  /voice/sessions/1/turns/5/audio                              -> streamed audio, ownership-checked
-POST /voice/sessions/1/end    {}                                  -> {"id": 1, "status": "ended"}
-```
-
-Every session-scoped route 403s for anyone who isn't the session's owner (`VoiceSession::isOwnedBy()`). To allow anonymous callers, set both `VOICE_ROUTES_ALLOW_GUEST=true` **and** `VOICE_ROUTES_REQUIRE_AUTH=false` in `.env` — a long-lived signed cookie (separate from LaravelEasyAI's own guest cookie) identifies a returning guest, same pattern LaravelEasyAI uses for its chat widget, deliberately kept as an independent config surface so the two packages' access policies can never silently affect each other. `VOICE_ROUTES_REQUIRE_AUTH` is deliberately an env var, not something you hand-edit in the `middleware` array of the published config file — a local test toggle that lives in a config file gets silently lost the next time that file is republished (`vendor:publish --force`), which is exactly the mistake that happened while dogfooding this package and is now fixed at the source.
-
-**Retrying a turn safely — `Idempotency-Key` (optional):** a network timeout doesn't tell you whether the server actually finished processing your last request. Send the same client-generated key on a retry and `POST /voice/sessions/{id}/turns` becomes safe to repeat — STT/LLM/tools/TTS never run twice for it, and you get back the exact same response instead of a second billed turn:
-
-```
-POST /voice/sessions/1/turns
-Idempotency-Key: <a client-generated id, unique per attempt>
-multipart: audio=<file>
-```
-
-A key already tied to a turn still being processed returns `409`; a key tied to one that already finished returns the original result again, unchanged. A key already tied to one that failed returns that same failure — retrying under that exact key is not re-attempted, so use a new key if you genuinely want to try again. Omit the header entirely for the exact behavior this package has always had.
-
-**Recovering from a crashed attempt:** if the process handling a turn dies mid-flight (a killed worker, a server restart) before it ever reaches a final `completed`/`failed` state, its row is left stuck at `pending`. A retry sent with that *same* `Idempotency-Key`, once the stuck row has been `pending` for longer than `voice.turn_recovery.stale_after_seconds` (`VOICE_TURN_STALE_AFTER_SECONDS`, default 300 seconds), safely resumes it instead of returning `409` forever:
-
-- If STT itself never finished, it runs again from your retry's audio.
-- If STT already finished and persisted a transcript, it is **not** re-run — only the LLM/tool-calling/TTS portion resumes, reusing that same transcript.
-- A `409` still applies to a `pending` turn that hasn't been stuck for longer than the threshold — a genuinely slow but still-alive attempt is never mistaken for an abandoned one.
-
-`stale_after_seconds` is a timestamp-based heuristic, not a computed safe value — it has no way to distinguish a crashed process from one that's simply still working, and the shipped default of 300 seconds is **not** guaranteed to be enough for every legitimate turn. Concretely, this package's own shipped defaults alone already sum to more than 300 seconds in the worst case, before your agent's own tools are even counted:
-
-| Stage | Shipped default | Worst case |
-|---|---|---|
-| STT | 60s timeout × 2 attempts | ~120s |
-| LLM/tool loop | 60s timeout/call × `maxSteps` (5) | ~300s |
-| TTS | 60s timeout × 2 attempts | ~120s |
-| **Combined provider-timeout budget** | | **~540s** |
-
-That ~540s is the sum of the shipped provider-timeout *budgets*, not a guaranteed absolute ceiling — a real turn usually finishes far faster, but nothing stops it from using the full budget against a slow provider or a loaded model. On top of it, every tool call your agent makes runs your own closure (`Tool::execute()`) with **no timeout enforced anywhere** in this package or in LaravelEasyAI, so real tool-handler latency (a database query, an external API call) can push the true worst case higher still.
-
-Set `VOICE_TURN_STALE_AFTER_SECONDS` above the real maximum time one of your own turns can legitimately take — computed from *your* configured STT/TTS timeouts and retries, *your* agent's `maxSteps` and LLM provider timeout, and *your* slowest tool handler's expected duration, plus a safety margin — before relying on this in production. Leaving every default untouched is not, by itself, a safe configuration for this setting; this package has no reliable way to know your configured LLM provider's own timeout or your tools' real latency, so it does not guess a safe value for you.
-
-**Recovery is at-least-once, not exactly-once:** if a stale attempt is recovered after its LLM step already called a tool, that tool may run again — there is no way for this package to know whether an arbitrary tool handler's own external side effect (an email sent, a record charged) already happened right before the original process died. Any tool with a real side effect should be made idempotent by the application itself (e.g. accept and de-duplicate on its own idempotency argument) — this package does not and cannot solve that for you.
-
-This same at-least-once boundary applies to provider usage/cost accounting, not just tool side effects: a provider call can succeed — and be billed by the provider — moments before the process handling it crashes, before this package ever gets to record that call's usage. Recovery may then run that same provider work again. Because usage/cost is persisted incrementally as each step completes (not batched until the whole turn finishes), an abandoned attempt's already-recorded partial usage is never rolled back or deduplicated against the attempt that eventually succeeds — `voice_sessions.total_prompt_tokens`/`total_completion_tokens`/`estimated_cost` can therefore end up reflecting more than one execution's worth of work for what is, from the caller's side, a single logical turn. This package does not claim exactly-once billing across a crash/recovery boundary — it is an inherent limitation of recovering from a crash without a distributed lease/coordination system, not a bug to be silently papered over.
-
-Every write this package makes to a turn or its session counters after a recovery attempt begins is itself ownership-fenced: if another execution has already reclaimed a turn, an execution that was merely slow (not actually dead) is prevented from overwriting the recovered result or crediting usage for work whose outcome was already discarded — it stops and raises a conflict instead. What is *not* prevented, and cannot be, is a genuine provider-side charge that already happened before that detection.
-
-## Streaming text responses (opt-in)
-
-```php
-Voice::registerAgent('receptionist', function ($agent) {
-    $agent->stt('openai')->tts('openai')->llm('openai')->streamResponses();
-});
-```
-
-```php
-Event::listen(ResponseChunkReceived::class, function ($event) {
-    // $event->chunk  -> the partial text delta
-    // $event->type   -> 'content' or 'thinking' (reasoning-capable models)
-    broadcast(new YourOwnBroadcastEvent($event->session->id, $event->chunk));
-});
-```
-
-Text only — TTS still synthesizes the complete reply once at the end of the turn, since none of the shipped TTS providers support streaming audio output. Full duplex audio streaming is a realtime-transport feature, tracked separately below.
-
-## Cookbook
-
-Real, runnable patterns for common voice-agent shapes. Everything below is composition of what's already documented above — none of it needed new package code, which is itself the point: LaravelEasyVoice orchestrates, LaravelEasyAI thinks.
-
-Want a complete, drop-in page instead of a snippet? See **[examples/](examples/)** — three full working pages (the turn-based widget with a real polished UI, OpenAI realtime, Deepgram realtime), each live-tested against a real provider account, with setup instructions.
-
-**Basic voice assistant**
-
-```php
-Voice::registerAgent('assistant', function ($agent) {
-    $agent->stt('openai')->tts('openai')->llm('openai')
-        ->systemPrompt('You are a helpful voice assistant. Keep replies short - they will be spoken aloud.');
-});
-```
-
-**Tool-calling (customer support: "Where is my order?")**
-
-```php
-Voice::registerAgent('support', function ($agent) {
-    $agent->stt('openai')->tts('openai')->llm('openai')->tools([
-        AuthorizedTool::make(
-            name: 'get_order_status',
-            description: 'Look up the shipping status of an order by its order number',
-            parameters: ['type' => 'object', 'properties' => [
-                'order_number' => ['type' => 'string'],
-            ], 'required' => ['order_number']],
-            ability: 'view-own-orders',
-            handler: fn (array $args) => Order::where('number', $args['order_number'])
-                ->where('user_id', auth()->id()) // never trust the model to scope this itself
-                ->firstOrFail()
-                ->only(['status', 'estimated_delivery']),
-        ),
-    ]);
-});
-```
-
-If a handler throws (e.g. `firstOrFail()` above on a nonexistent order), the turn doesn't fail — LaravelEasyAI's own `Tool::execute()` catches the exception and hands the model `{"error": "..."}` instead, so the agent can react conversationally ("I couldn't find that order") rather than the whole turn erroring out. Verified end-to-end through both `VoiceAgent::handleTurn()` and the real HTTP turn endpoint, not just assumed.
-
-**RAG voice agent ("What is the admission policy?")** — no new API, just call `AI::rag()` from inside a tool or bake it into the system prompt per turn:
-
-```php
-Voice::registerAgent('school-info', function ($agent) {
-    $agent->stt('openai')->tts('openai')->llm('openai')->tools([
-        AuthorizedTool::make(
-            name: 'search_school_policies',
-            description: 'Search the school knowledge base (admissions, fees, routine, policies)',
-            parameters: ['type' => 'object', 'properties' => ['query' => ['type' => 'string']], 'required' => ['query']],
-            ability: 'view-public-info', // define this Gate to always allow - it's public information
-            handler: fn (array $args) => AI::rag()->source('school-kb')->search($args['query']),
-        ),
-    ]);
-});
-```
-
-**Appointment/booking, with read vs. destructive tools distinguished**
-
-```php
-Voice::registerAgent('booking', function ($agent) {
-    $agent->stt('openai')->tts('openai')->llm('openai')
-        ->systemPrompt('Before booking, always call check_availability first. Only call create_appointment after the user has explicitly confirmed the specific time.')
-        ->tools([
-            AuthorizedTool::make(
-                name: 'check_availability',
-                description: 'Check open appointment slots for a given date',
-                parameters: ['type' => 'object', 'properties' => ['date' => ['type' => 'string']], 'required' => ['date']],
-                ability: 'view-availability',
-                handler: fn (array $args) => Appointment::availableSlots($args['date']),
-                tier: AuthorizedTool::TIER_READ,
-            ),
-            AuthorizedTool::make(
-                name: 'create_appointment',
-                description: 'Book a confirmed appointment slot',
-                parameters: ['type' => 'object', 'properties' => [
-                    'date' => ['type' => 'string'], 'time' => ['type' => 'string'],
-                ], 'required' => ['date', 'time']],
-                ability: 'create-appointment',
-                handler: fn (array $args) => Appointment::book(auth()->id(), $args['date'], $args['time']),
-                tier: AuthorizedTool::TIER_WRITE,
-            ),
-        ]);
-});
-```
-
-**School AI receptionist** — a single agent combining the RAG-info and booking patterns above, plus a couple more read-only tools (`check_attendance`, `get_class_routine`, `get_fee_status`), each gated by its own ability. No new capability needed; it's the same composition at a larger scale.
-
-**Multilingual** — pass the caller's language into both STT and TTS per call, and let the model reply in kind:
-
-```php
-$agent->handleTurn($session, $audioPath, [
-    'stt' => ['language' => 'bn'],       // ISO-639-1: bn, en, hi, ur, ar, ...
-    'tts' => ['voice' => 'alloy'],
-]);
-```
-
-```php
-Voice::registerAgent('multilingual', function ($agent) {
-    $agent->stt('openai')->tts('openai')->llm('openai')
-        ->systemPrompt('Always reply in the same language the user spoke in.');
-});
-```
-
-Automatic language *detection* (rather than the caller specifying it) isn't built - Whisper can auto-detect if `language` is omitted, but nothing here inspects the transcript to switch the reply language or TTS voice automatically yet.
+<details>
+<summary>Deepgram in detail</summary>
 
 **Speech-to-text with Deepgram** — a second STT provider alongside OpenAI, useful if you already have a Deepgram account or want its pricing/latency profile instead:
 
@@ -372,51 +223,168 @@ Voice::registerAgent('school-attendance', function ($agent) {
 
 Verified live end-to-end, not just against `Http::fake()`: a real speech WAV transcribed by Deepgram, a genuine tool call made by Together's LLM, the handler executing and its result being fed back, Together's final response being persisted, and Deepgram TTS synthesizing it into real audio — from a separate Laravel R&D app installing this package from its published GitHub commit. `VoiceAgent` doesn't special-case which LLM sits behind `llm()` any more than it special-cases which STT/TTS driver is behind `stt()`/`tts()`.
 
-**Memory** — within one session, prior turns are already included as context (`contextTurns()`, default 10) — "My name is Murad" followed by "What's my name?" works today as long as both are in the same call. For the same fact to survive a *separate* call (the caller phoning back next week), opt an agent into the two memory tools:
+</details>
+
+## Bangla voice agent
+
+```env
+VOICE_LANGUAGE=bn                 # default language for every agent (optional)
+VOICE_STT_PROVIDER=groq           # or openai, google, local
+VOICE_GROQ_API_KEY=...
+VOICE_TTS_PROVIDER=azure
+VOICE_AZURE_SPEECH_KEY=...
+VOICE_AZURE_SPEECH_REGION=southeastasia
+```
 
 ```php
-Voice::registerAgent('receptionist', function ($agent) {
-    $agent->stt('openai')->tts('openai')->llm('openai')
-        ->systemPrompt('If the caller shares their name or a preference, call remember_fact. If they ask you to recall something, call recall_fact first.')
-        ->tools([
-            RememberFactTool::make(),
-            RecallFactTool::make(),
-        ]);
+Voice::registerAgent('helpdesk', function ($agent) {
+    $agent->stt('groq')->tts('azure')->llm('openai')
+        ->language('bn')                       // STT hint + picks the bn-BD voice
+        ->speakInChunks(400)                   // long replies are spoken piece by piece
+        ->systemPrompt('তুমি একজন সাহায্যকারী। সবসময় ছোট, সহজ বাংলায় উত্তর দাও।');
 });
 ```
 
-This is a small, flat per-caller key-value store (`voice_memories`), not a general memory/retrieval system — no embeddings, no staleness handling, nothing is captured automatically. A session with no identity at all (no tenant, no user, no guest token) can't use it, since there'd be nothing to scope the fact to.
+**Which language is used**, first one set wins: the call's own `$options['stt'|'tts']['language']` → the session's `language` (also the HTTP API's `language` field) → the agent's `language()` → `VOICE_LANGUAGE`. With none set, the STT model detects the language itself. The session's `voice` column, when set, is used as the TTS voice.
 
-**Human handoff**
+Voices: Azure `bn-BD-NabanitaNeural` (female, the default for `bn`) and `bn-BD-PradeepNeural` (male); Google `bn-IN-*` voices; ElevenLabs' multilingual model with a voice of your choice. Tell the model to answer in Bangla in the system prompt - the language setting does not change what the LLM writes.
 
-```php
-// Inside a tool's handler, once the agent recognizes it can't help:
-$agent->requestHandoff($session, 'Caller wants a refund - outside this agent\'s scope.');
-```
+## Agent options
 
-```php
-Event::listen(HandoffRequested::class, function ($event) {
-    // Notify a human however your app already does - Slack, a support queue, email.
-    Notification::route('slack', config('services.slack.support_channel'))
-        ->notify(new VoiceHandoffRequested($event->session, $event->reason));
-});
-```
+| Method | Default | What it does |
+|---|---|---|
+| `stt($name)` / `tts($name)` / `llm($name)` | config defaults | providers for this agent |
+| `systemPrompt($text)` | none | instructions for the LLM |
+| `tools([...])` | none | `AuthorizedTool`s the LLM may call |
+| `maxSteps($n)` | 5 | tool-calling rounds per turn |
+| `limits($maxTurns, $maxSessionSeconds)` | 50, 1800 | ends the session past either limit |
+| `contextTurns($n)` | 10 | earlier turns sent as context |
+| `language($code)` | none | STT hint and TTS language (see above) |
+| `speakInChunks($maxChars)` | off | speak long replies piece by piece |
+| `streamResponses()` | off | `ResponseChunkReceived` event per text delta |
 
-Once the human has actually taken over, call `$agent->completeHandoff($session, $reason)` to end the session with the reason recorded in its `metadata`.
+Per call: `handleTurn($session, $audioPath, ['stt' => [...], 'tts' => [...], 'idempotency_key' => '...'])`.
 
-**Tenant-scoped multi-agent SaaS**
-
-```php
-// config/voice.php (or .env-driven, same pattern as identity_resolver)
-'tenant_resolver' => fn ($request) => $request->user()?->current_tenant_id,
-```
-
-Every session created through the HTTP API now carries `tenant_id`, and `VoiceSession::isOwnedBy()` enforces it on every subsequent request to that session - a 403 for a mismatched tenant, not just a mismatched user.
-
-**Browser voice agent**
+## HTTP API (opt-in)
 
 ```env
 VOICE_ROUTES_ENABLED=true
+```
+
+The routes run under `['web', 'auth']` by default - every request triggers billed STT/LLM/TTS calls, so there is no guest-open default.
+
+```
+POST /voice/sessions                    {"agent": "receptionist", "language": "bn"}  -> 201 {"id": 1, "agent": "receptionist", "status": "active"}
+POST /voice/sessions/1/turns            multipart: audio=<file>                     -> {"id": 5, "transcript": "...", "audio_url": "...", "tool_calls": [...], "latency_ms": 900}
+POST /voice/sessions/1/turns            multipart: audio=<file>, async=1             -> 202 {"status": "queued", "idempotency_key": "...", "status_url": "..."}
+GET  /voice/sessions/1/queued-turns/KEY                                             -> 202 queued|processing, 200 completed (same fields as a turn) or failed, 404 unknown
+GET  /voice/sessions/1/turns/5/audio                                                -> the audio, owner only
+POST /voice/sessions/1/end              {}                                          -> {"id": 1, "status": "ended"}
+```
+
+Every session route answers 403 to anyone but the session's owner (`VoiceSession::isOwnedBy()`), and checks the tenant too when `voice.routes.tenant_resolver` is set. Status codes: 422 bad audio (wrong type, too big, empty), 429 limit reached, 409 session not active or the same `Idempotency-Key` still running, 502 provider down (the real error is logged, never shown).
+
+To allow anonymous callers, set both `VOICE_ROUTES_ALLOW_GUEST=true` **and** `VOICE_ROUTES_REQUIRE_AUTH=false`. A long-lived signed cookie (separate from Laravel Easy AI's own guest cookie) then identifies a returning guest. `VOICE_ROUTES_REQUIRE_AUTH` is an env var on purpose: a hand edit to the published config's `middleware` array is lost on the next `vendor:publish --force`.
+
+<details>
+<summary>Safe retries (<code>Idempotency-Key</code>) and crash recovery</summary>
+
+**Retrying a turn safely — `Idempotency-Key` (optional):** a network timeout doesn't tell you whether the server actually finished processing your last request. Send the same client-generated key on a retry and `POST /voice/sessions/{id}/turns` becomes safe to repeat — STT/LLM/tools/TTS never run twice for it, and you get back the exact same response instead of a second billed turn:
+
+```
+POST /voice/sessions/1/turns
+Idempotency-Key: <a client-generated id, unique per attempt>
+multipart: audio=<file>
+```
+
+A key already tied to a turn still being processed returns `409`; a key tied to one that already finished returns the original result again, unchanged. A key already tied to one that failed returns that same failure — retrying under that exact key is not re-attempted, so use a new key if you genuinely want to try again. Omit the header entirely for the exact behavior this package has always had.
+
+**Recovering from a crashed attempt:** if the process handling a turn dies mid-flight (a killed worker, a server restart) before it ever reaches a final `completed`/`failed` state, its row is left stuck at `pending`. A retry sent with that *same* `Idempotency-Key`, once the stuck row has been `pending` for longer than `voice.turn_recovery.stale_after_seconds` (`VOICE_TURN_STALE_AFTER_SECONDS`, default 300 seconds), safely resumes it instead of returning `409` forever:
+
+- If STT itself never finished, it runs again from your retry's audio.
+- If STT already finished and persisted a transcript, it is **not** re-run — only the LLM/tool-calling/TTS portion resumes, reusing that same transcript.
+- A `409` still applies to a `pending` turn that hasn't been stuck for longer than the threshold — a genuinely slow but still-alive attempt is never mistaken for an abandoned one.
+
+`stale_after_seconds` is a timestamp-based heuristic, not a computed safe value — it has no way to distinguish a crashed process from one that's simply still working, and the shipped default of 300 seconds is **not** guaranteed to be enough for every legitimate turn. Concretely, this package's own shipped defaults alone already sum to more than 300 seconds in the worst case, before your agent's own tools are even counted:
+
+| Stage | Shipped default | Worst case |
+|---|---|---|
+| STT | 60s timeout × 2 attempts | ~120s |
+| LLM/tool loop | 60s timeout/call × `maxSteps` (5) | ~300s |
+| TTS | 60s timeout × 2 attempts | ~120s |
+| **Combined provider-timeout budget** | | **~540s** |
+
+That ~540s is the sum of the shipped provider-timeout *budgets*, not a guaranteed absolute ceiling — a real turn usually finishes far faster, but nothing stops it from using the full budget against a slow provider or a loaded model. On top of it, every tool call your agent makes runs your own closure (`Tool::execute()`) with **no timeout enforced anywhere** in this package or in LaravelEasyAI, so real tool-handler latency (a database query, an external API call) can push the true worst case higher still.
+
+Set `VOICE_TURN_STALE_AFTER_SECONDS` above the real maximum time one of your own turns can legitimately take — computed from *your* configured STT/TTS timeouts and retries, *your* agent's `maxSteps` and LLM provider timeout, and *your* slowest tool handler's expected duration, plus a safety margin — before relying on this in production. Leaving every default untouched is not, by itself, a safe configuration for this setting; this package has no reliable way to know your configured LLM provider's own timeout or your tools' real latency, so it does not guess a safe value for you.
+
+**Recovery is at-least-once, not exactly-once:** if a stale attempt is recovered after its LLM step already called a tool, that tool may run again — there is no way for this package to know whether an arbitrary tool handler's own external side effect (an email sent, a record charged) already happened right before the original process died. Any tool with a real side effect should be made idempotent by the application itself (e.g. accept and de-duplicate on its own idempotency argument) — this package does not and cannot solve that for you.
+
+This same at-least-once boundary applies to provider usage/cost accounting, not just tool side effects: a provider call can succeed — and be billed by the provider — moments before the process handling it crashes, before this package ever gets to record that call's usage. Recovery may then run that same provider work again. Because usage/cost is persisted incrementally as each step completes (not batched until the whole turn finishes), an abandoned attempt's already-recorded partial usage is never rolled back or deduplicated against the attempt that eventually succeeds — `voice_sessions.total_prompt_tokens`/`total_completion_tokens`/`estimated_cost` can therefore end up reflecting more than one execution's worth of work for what is, from the caller's side, a single logical turn. This package does not claim exactly-once billing across a crash/recovery boundary — it is an inherent limitation of recovering from a crash without a distributed lease/coordination system, not a bug to be silently papered over.
+
+Every write this package makes to a turn or its session counters after a recovery attempt begins is itself ownership-fenced: if another execution has already reclaimed a turn, an execution that was merely slow (not actually dead) is prevented from overwriting the recovered result or crediting usage for work whose outcome was already discarded — it stops and raises a conflict instead. What is *not* prevented, and cannot be, is a genuine provider-side charge that already happened before that detection.
+
+</details>
+
+## Queued turns (opt-in)
+
+A voice turn can take several seconds (STT + LLM + tools + TTS). Run it on a queue worker instead of inside the web request:
+
+```php
+$key = Voice::agent('receptionist')->queueTurn($session, $audioPath);   // copies the audio, dispatches ProcessVoiceTurn
+
+VoiceAgent::turnStatus($session, $key);
+// ['status' => 'queued' | 'processing' | 'completed' (+ 'turn') | 'failed' (+ 'error') | 'unknown']
+```
+
+```env
+VOICE_QUEUE_ENABLED=true          # lets the HTTP API accept async=1 (queueTurn() itself always works)
+VOICE_QUEUE_CONNECTION=redis      # optional
+VOICE_QUEUE_NAME=voice            # optional
+VOICE_QUEUE_TIMEOUT=280           # keep below VOICE_TURN_STALE_AFTER_SECONDS (300)
+```
+
+Every queued turn carries an idempotency key, so a job delivered twice never bills the same turn twice - the second run gets the stored result. The agent is rebuilt from its `registerAgent()` factory inside the worker; only `$options['stt']` and `$options['tts']` travel with the job. The uploaded audio is deleted once the turn is done or has failed. Needs a running `php artisan queue:work`.
+
+## Long replies spoken in pieces (opt-in)
+
+A long LLM answer can be over a TTS provider's limit (Deepgram 2,000 characters, Google 5,000 bytes) and would then fail the whole turn. With `->speakInChunks(400)` the reply is cut on sentence ends (`.` `!` `?` and the Bangla `।`), each piece is one TTS request, and the pieces are joined into the stored audio file:
+
+```php
+Event::listen(SpeechChunkSynthesized::class, function ($e) {
+    // $e->index, $e->total, $e->text, $e->audio->binary - ready before the rest of the reply
+    broadcast(new YourAudioChunkEvent($e->session->id, $e->index, base64_encode($e->audio->binary)));
+});
+```
+
+Joining works for MP3, AAC, WAV, PCM and mu-law output. For formats that cannot be joined end to end (Ogg/Opus, WebM) the reply is sent as one request, as before.
+
+## Streaming text responses (opt-in)
+
+```php
+Voice::registerAgent('receptionist', function ($agent) {
+    $agent->stt('openai')->tts('openai')->llm('openai')->streamResponses();
+});
+```
+
+```php
+Event::listen(ResponseChunkReceived::class, function ($event) {
+    // $event->chunk  -> the partial text delta
+    // $event->type   -> 'content' or 'thinking' (reasoning-capable models)
+    broadcast(new YourOwnBroadcastEvent($event->session->id, $event->chunk));
+});
+```
+
+Text only — TTS still synthesizes the complete reply once at the end of the turn, since none of the shipped TTS providers support streaming audio output. Full duplex audio streaming is a realtime-transport feature, tracked separately below.
+
+## Browser widget
+
+```env
+VOICE_ROUTES_ENABLED=true
+```
+
+```bash
+php artisan vendor:publish --tag=voice-assets
 ```
 
 ```html
@@ -427,14 +395,17 @@ VOICE_ROUTES_ENABLED=true
 <script>
   const widget = new VoiceWidget({
       agent: 'receptionist',
-      onStateChange: (state) => console.log('state:', state), // idle, starting, ready, recording, uploading, speaking, ended
+      language: 'bn',                       // optional, becomes the session's language
+      onStateChange: (state) => console.log('state:', state), // idle, starting, ready, recording, uploading, thinking, speaking, ended
       onResponse: (turn) => console.log('assistant said:', turn.transcript),
       onError: (error) => console.error(error),
 
-      // Optional - live feedback for a nicer UI, all off by default:
-      onLevel: (level) => {}, // 0-1 mic input amplitude, ~60fps, while recording
-      onPlaybackLevel: (level) => {}, // 0-1 reply-audio amplitude, ~60fps, while speaking
-      onUploadProgress: (percent) => {}, // 0-100 while the recorded turn uploads
+      // Optional, all off by default:
+      autoStop: true,                       // stop recording by itself when the caller goes quiet
+      async: false,                         // true = queued turns + polling (needs VOICE_QUEUE_ENABLED)
+      onLevel: (level) => {},               // 0-1 mic level while recording
+      onPlaybackLevel: (level) => {},       // 0-1 reply level while speaking
+      onUploadProgress: (percent) => {},    // 0-100 while the turn uploads
   });
 
   const button = document.getElementById('talk');
@@ -443,14 +414,14 @@ VOICE_ROUTES_ENABLED=true
       await widget.start();
 
       button.addEventListener('mousedown', () => widget.startRecording());
-      button.addEventListener('mouseup', () => widget.stopRecording());
+      button.addEventListener('mouseup', () => widget.stopRecording());   // not needed with autoStop
   })();
 </script>
 ```
 
-Publish the widget file first: `php artisan vendor:publish --tag=voice-assets`. The widget only talks to this package's own HTTP API (already covered by the test suite above) — it ships no third-party code. `widget.stopSpeaking()` stops local playback immediately (a "stop talking" control), but note it is **not** server-side barge-in — see the note in the widget's own file, and "Realtime" below.
+**`autoStop`** waits for real speech first (a pause before speaking does not end the turn), then sends the turn after 1.2 s of quiet, or after 30 s anyway. Tune it with `{silenceMs, threshold, minSpeechMs, maxMs}`. The turn's result then arrives through `onResponse` / `onError`.
 
-The `uploading` state covers the entire server round-trip (upload + STT + the LLM turn + TTS), not just the HTTP upload itself - there's no separate "server is thinking" state, since how long each provider call takes varies per turn. To show that distinction in your own UI, watch for `onUploadProgress` reaching 100 while `onResponse`/`onTranscript` haven't fired yet - that gap *is* "still processing," without the widget guessing at a label for it.
+Every turn is sent with its own `Idempotency-Key`. A synchronous turn stays `uploading` for the whole server round trip; with `async: true` the widget switches to `thinking` once the server has accepted the turn, polls its `status_url`, then plays the reply. `widget.stopSpeaking()` stops local playback (a "stop talking" button), which is **not** server-side barge-in - see [Realtime](#realtime-voice). The widget only talks to this package's own HTTP API and ships no third-party code. A full page with a polished UI is in [examples/](examples/).
 
 <details>
 <summary>Troubleshooting: "Turn failed" / a provider 401 that only happens through the browser, never from the CLI</summary>
@@ -458,6 +429,8 @@ The `uploading` state covers the entire server round-trip (upload + STT + the LL
 If `php artisan tinker` or `vendor/bin/phpunit` can reach your STT/TTS provider fine but the widget can't, check whether your `php artisan serve` process is older than your last `.env` edit. Laravel's `.env` loader does not override a variable that's already present in the process environment - if the shell you launched `serve` from had already exported an (empty or stale) value for one of these keys, `.env`'s value is silently ignored for the lifetime of that server process, even though `config:show`/tinker from a clean shell resolve it correctly. Restarting `php artisan serve` from a shell without that variable set fixes it.
 
 </details>
+
+## Realtime voice
 
 **Realtime voice (browser-direct, OpenAI)**
 
@@ -554,9 +527,168 @@ Token minting (`POST /v1/realtime/client_secrets`) and the actual WebRTC connect
 
 </details>
 
-## Not implemented yet
+## Cookbook
 
-**Barge-in reliability guarantees.** Both realtime clients above genuinely open a live, interruptible connection — but whether an interruption always lands cleanly depends on each provider's own server-side behavior, which this package doesn't control; Deepgram's client in particular has no confirmed explicit "cancel" message the way OpenAI's `response.cancel` is (see that client's own docblock). **A PHP-mediated realtime connection** (`Contracts\RealtimeVoiceProvider`/`RealtimeConnection`) remains design-stage only — no class implements either — since the browser-direct approach above makes that unnecessary for OpenAI/Deepgram specifically; it would still matter for a provider without a public browser-direct realtime API. **Telephony/SIP** is deliberately untouched — it also carries call-recording-consent obligations that belong to your application, not this package. These are sequenced, not overlooked. See [CHANGELOG.md](CHANGELOG.md) for the full reasoning.
+Real, runnable patterns. Everything here is composition of what is documented above - Laravel Easy Voice orchestrates, Laravel Easy AI thinks. Complete drop-in pages are in **[examples/](examples/)** (turn-based widget, OpenAI realtime, Deepgram realtime).
+
+**Basic voice assistant**
+
+```php
+Voice::registerAgent('assistant', function ($agent) {
+    $agent->stt('openai')->tts('openai')->llm('openai')
+        ->systemPrompt('You are a helpful voice assistant. Keep replies short - they will be spoken aloud.');
+});
+```
+
+**Tool-calling (customer support: "Where is my order?")**
+
+```php
+Voice::registerAgent('support', function ($agent) {
+    $agent->stt('openai')->tts('openai')->llm('openai')->tools([
+        AuthorizedTool::make(
+            name: 'get_order_status',
+            description: 'Look up the shipping status of an order by its order number',
+            parameters: ['type' => 'object', 'properties' => [
+                'order_number' => ['type' => 'string'],
+            ], 'required' => ['order_number']],
+            ability: 'view-own-orders',
+            handler: fn (array $args) => Order::where('number', $args['order_number'])
+                ->where('user_id', auth()->id()) // never trust the model to scope this itself
+                ->firstOrFail()
+                ->only(['status', 'estimated_delivery']),
+        ),
+    ]);
+});
+```
+
+If a handler throws (e.g. `firstOrFail()` above on a nonexistent order), the turn doesn't fail — LaravelEasyAI's own `Tool::execute()` catches the exception and hands the model `{"error": "..."}` instead, so the agent can react conversationally ("I couldn't find that order") rather than the whole turn erroring out. Verified end-to-end through both `VoiceAgent::handleTurn()` and the real HTTP turn endpoint, not just assumed.
+
+**RAG voice agent ("What is the admission policy?")** — no new API, just call `AI::rag()` from inside a tool or bake it into the system prompt per turn:
+
+```php
+Voice::registerAgent('school-info', function ($agent) {
+    $agent->stt('openai')->tts('openai')->llm('openai')->tools([
+        AuthorizedTool::make(
+            name: 'search_school_policies',
+            description: 'Search the school knowledge base (admissions, fees, routine, policies)',
+            parameters: ['type' => 'object', 'properties' => ['query' => ['type' => 'string']], 'required' => ['query']],
+            ability: 'view-public-info', // define this Gate to always allow - it's public information
+            handler: fn (array $args) => AI::rag()->source('school-kb')->search($args['query']),
+        ),
+    ]);
+});
+```
+
+**Appointment/booking, with read vs. destructive tools distinguished**
+
+```php
+Voice::registerAgent('booking', function ($agent) {
+    $agent->stt('openai')->tts('openai')->llm('openai')
+        ->systemPrompt('Before booking, always call check_availability first. Only call create_appointment after the user has explicitly confirmed the specific time.')
+        ->tools([
+            AuthorizedTool::make(
+                name: 'check_availability',
+                description: 'Check open appointment slots for a given date',
+                parameters: ['type' => 'object', 'properties' => ['date' => ['type' => 'string']], 'required' => ['date']],
+                ability: 'view-availability',
+                handler: fn (array $args) => Appointment::availableSlots($args['date']),
+                tier: AuthorizedTool::TIER_READ,
+            ),
+            AuthorizedTool::make(
+                name: 'create_appointment',
+                description: 'Book a confirmed appointment slot',
+                parameters: ['type' => 'object', 'properties' => [
+                    'date' => ['type' => 'string'], 'time' => ['type' => 'string'],
+                ], 'required' => ['date', 'time']],
+                ability: 'create-appointment',
+                handler: fn (array $args) => Appointment::book(auth()->id(), $args['date'], $args['time']),
+                tier: AuthorizedTool::TIER_WRITE,
+            ),
+        ]);
+});
+```
+
+**School AI receptionist** — a single agent combining the RAG-info and booking patterns above, plus a couple more read-only tools (`check_attendance`, `get_class_routine`, `get_fee_status`), each gated by its own ability. No new capability needed; it's the same composition at a larger scale.
+
+**Memory** — within one session, prior turns are already included as context (`contextTurns()`, default 10) — "My name is Murad" followed by "What's my name?" works today as long as both are in the same call. For the same fact to survive a *separate* call (the caller phoning back next week), opt an agent into the two memory tools:
+
+```php
+Voice::registerAgent('receptionist', function ($agent) {
+    $agent->stt('openai')->tts('openai')->llm('openai')
+        ->systemPrompt('If the caller shares their name or a preference, call remember_fact. If they ask you to recall something, call recall_fact first.')
+        ->tools([
+            RememberFactTool::make(),
+            RecallFactTool::make(),
+        ]);
+});
+```
+
+This is a small, flat per-caller key-value store (`voice_memories`), not a general memory/retrieval system — no embeddings, no staleness handling, nothing is captured automatically. A session with no identity at all (no tenant, no user, no guest token) can't use it, since there'd be nothing to scope the fact to.
+
+**Human handoff**
+
+```php
+// Inside a tool's handler, once the agent recognizes it can't help:
+$agent->requestHandoff($session, 'Caller wants a refund - outside this agent\'s scope.');
+```
+
+```php
+Event::listen(HandoffRequested::class, function ($event) {
+    // Notify a human however your app already does - Slack, a support queue, email.
+    Notification::route('slack', config('services.slack.support_channel'))
+        ->notify(new VoiceHandoffRequested($event->session, $event->reason));
+});
+```
+
+Once the human has actually taken over, call `$agent->completeHandoff($session, $reason)` to end the session with the reason recorded in its `metadata`.
+
+**Tenant-scoped multi-agent SaaS**
+
+```php
+// config/voice.php (or .env-driven, same pattern as identity_resolver)
+'tenant_resolver' => fn ($request) => $request->user()?->current_tenant_id,
+```
+
+Every session created through the HTTP API now carries `tenant_id`, and `VoiceSession::isOwnedBy()` enforces it on every subsequent request to that session - a 403 for a mismatched tenant, not just a mismatched user.
+
+## Events
+
+All fired through Laravel's `Event` facade, so queue a listener, broadcast or log as you like.
+
+| Event | When |
+|---|---|
+| `SessionStarted`, `SessionEnded` | a session starts / ends (also when a limit ends it) |
+| `SpeechTranscribed` | the caller's turn has its transcript |
+| `ToolCallStarted`, `ToolCallCompleted` | around each tool call, with its `tier` |
+| `ResponseChunkReceived` | each text delta (`streamResponses()`) |
+| `SpeechChunkSynthesized` | each spoken piece (`speakInChunks()`) |
+| `ResponseSynthesized` | the reply audio is stored |
+| `TurnRecovered` | a stale turn was taken over by a retry |
+| `HandoffRequested`, `HandoffCompleted` | human handoff |
+| `VoiceError` | a stage (`stt`, `llm`, `tts`) failed |
+
+## Usage and cost
+
+```bash
+php artisan voice:usage                    # last 30 days
+php artisan voice:usage --by-agent --days=7
+php artisan voice:usage --tenant=42 --json
+```
+
+In code, `Analytics\VoiceUsage::summary(VoiceUsage::query()->where('agent', 'receptionist'))` and `VoiceUsage::forSession($session)` return sessions, turns, failed turns, STT/TTS time, tokens, estimated cost and average reply latency. Token and cost totals add up **every** LLM call of a turn, including the steps of a tool-calling turn. `estimated_cost` stays `null` (never a made-up `0`) when no `ai.pricing` rate is set.
+
+## Setup check (`voice:doctor`)
+
+```bash
+php artisan voice:doctor            # also pings each provider with a free, read-only request
+php artisan voice:doctor --offline  # no network calls
+```
+
+It checks PHP, Guzzle, the tables, that audio goes to a private disk, the routes' auth, the queue settings and every provider in use (the defaults and those of your registered agents): key present, Azure region set, reachable, and whether its speech model is shut down or soon will be. Exit code 1 on problems, so it works in a deploy script. It changes nothing.
+
+### OpenAI speech model shutdowns
+
+OpenAI has announced it will shut down `tts-1`, `tts-1-hd` and `gpt-4o-mini-tts` on **2027-01-06** (no `/v1/audio/speech` replacement named yet) and `whisper-1` on **2027-02-26** (successor `gpt-transcribe`). This package still ships `tts-1` and `whisper-1` as the defaults because changing a default changes every install, and no drop-in replacement is confirmed. Before those dates, move to another provider (`VOICE_TTS_PROVIDER=azure`, `deepgram`, `elevenlabs`, `google` or `local`; `VOICE_STT_PROVIDER=groq`, `deepgram`, `google` or `local`). `voice:doctor` warns while you are on one of these models.
 
 ## Security & Trust
 
@@ -576,14 +708,23 @@ This package assumes it will run in front of real, paid, third-party APIs and ha
 
 If you find a security issue, please report it privately rather than as a public GitHub issue.
 
+- **Empty audio is refused.** A 0-byte recording is rejected (422) before any provider call.
+
+If you find a security issue, please report it privately (see [SECURITY.md](SECURITY.md)) rather than as a public GitHub issue.
+
+## Not implemented yet
+
+**Telephony / SIP** (Twilio, Asterisk, FreeSWITCH) is not built. It also carries call-recording consent duties that belong to your application. **Streaming TTS while the LLM is still writing** is not built - `speakInChunks()` starts after the reply is complete. **A PHP-mediated realtime connection** (`Contracts\RealtimeVoiceProvider`/`RealtimeConnection`) remains design-stage only, since the browser-direct clients make it unnecessary for OpenAI and Deepgram. **Barge-in guarantees** depend on each realtime provider's own server side. Azure **speech-to-text** is not offered: its short-audio REST API takes only WAV/Ogg up to 60 s, which a browser's WebM recording does not fit.
+
 ## Testing
 
 ```bash
 composer install
 vendor/bin/phpunit
+node --test tests/js/*.test.js     # the browser widget
 ```
 
-Tests use `Http::fake()` against the real provider URL patterns (mirroring LaravelEasyAI's own test conventions) — no live API calls are made.
+Tests use `Http::fake()` against the real provider URL patterns - no live API calls are made. CI runs PHP 8.1-8.4 on Laravel 10-13, a MySQL 8 leg and the widget tests.
 
 **Optional: live Deepgram STT integration test.** `tests/Feature/DeepgramSttIntegrationTest.php` calls the real Deepgram API with a small bundled audio fixture (`tests/Fixtures/sample-tone.wav`) to confirm the full audio → Deepgram → transcript round trip. It's skipped automatically (no failure, no key required) unless a real key is present:
 
@@ -599,6 +740,22 @@ DEEPGRAM_API_KEY=your-real-key vendor/bin/phpunit --filter DeepgramTtsIntegratio
 
 Never commit a real key — pass it as an inline env var, as above, or in an uncommitted `.env`/`phpunit.xml.local` used only for local runs.
 
+## FAQ
+
+**Can it speak and understand Bangla?** Yes. Understanding: OpenAI/Groq/local Whisper or Google (`bn-BD`). Speaking: Azure's `bn-BD` neural voices, Google's `bn-IN` voices or ElevenLabs' multilingual model. See [Bangla voice agent](#bangla-voice-agent).
+
+**Can I run it without sending audio to the cloud?** Yes - point `local` at your own OpenAI-compatible speech server (faster-whisper for STT, Piper/Kokoro for TTS) and use Laravel Easy AI's Ollama driver for the LLM.
+
+**Which LLMs work?** Every provider Laravel Easy AI supports: OpenAI, Anthropic Claude, Google Gemini, Groq, DeepSeek, Together AI, Ollama and any OpenAI-compatible endpoint.
+
+**Does it need a queue?** No. Turns run in the request by default; the queue is opt-in.
+
+**Is it a phone system?** Not yet - see [Not implemented yet](#not-implemented-yet).
+
+**Which versions?** PHP 8.1+, Laravel 10-13.
+
+**License?** MIT.
+
 ## License
 
-MIT.
+MIT. See [LICENSE](LICENSE).

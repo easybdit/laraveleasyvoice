@@ -1,5 +1,9 @@
-/tests export-ignore
-/.gitattributes export-ignore
-/.gitignore export-ignore
-/phpunit.xml export-ignore
+# Keep the Composer download small: these are for developing the package,
+# not for using it.
+/.github          export-ignore
+/tests            export-ignore
+/.gitattributes   export-ignore
+/.gitignore       export-ignore
+/phpunit.xml      export-ignore
+
 * text=auto eol=lf

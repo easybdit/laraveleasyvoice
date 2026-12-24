@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+## v0.4.0 — 2026-12-24
+
+Everything new is opt-in, and the fixes only change things that were already failing. Upgrading changes nothing else. Run `php artisan voice:doctor` after upgrading.
+
+### 🐛 Fixes
+
+- **The session's language is used now.** `voice_sessions.language` (also the HTTP API's `language` field and the widget's `language` option) was saved but never sent to speech-to-text, so a Bangla session got no language hint. It is now the STT hint, and the session's `voice` column is the TTS voice. A language or voice given in the call itself still wins.
+- **Whisper gets a two-letter language.** `bn-BD` is sent as `bn` to the `openai`, `groq` and `local` providers; a regional tag was a 400 before.
+- **Empty audio is refused up front** (`\InvalidArgumentException`, 422 over HTTP) by the OpenAI and Google STT providers, as Deepgram already did. On Laravel 10 an empty file was silently dropped from the multipart body and came back as a misleading "connection failed".
+- **Laravel 10:** v0.3.0 failed 10 of its own tests on Laravel 10 (there was no CI to show it). The cause was the empty-upload case above plus test uploads with no bytes; all pass now.
+- **Stored audio has the right file extension** (`.wav`, `.ogg`, `.aac`, ...) instead of `.audio` for non-MP3 formats, so playback gets the right Content-Type. Existing files are not renamed.
+
+### ✨ New (opt-in)
+
+- **Bangla and more providers.** Azure TTS (`azure`, with the `bn-BD-NabanitaNeural` and `bn-BD-PradeepNeural` voices, picked by language), Google TTS and STT (`google`; `bn` maps to `bn-IN` / `bn-BD`), Groq Whisper (`groq`) and your own OpenAI-compatible speech server (`local`, no key needed). Any config entry can name its type with `'driver'`, so several OpenAI-compatible endpoints can sit side by side.
+- **`VoiceAgent::language()`** and **`VOICE_LANGUAGE`**: an agent-wide and an app-wide default language.
+- **`VoiceAgent::speakInChunks($maxChars)`**: long replies are cut on sentence ends (including the Bangla `।`), spoken one piece per TTS request, announced with a new `SpeechChunkSynthesized` event as each piece is ready, and joined into one stored file (MP3/AAC/PCM end to end, WAV by merging data chunks). A long reply no longer fails a turn on a provider's length limit. Formats that cannot be joined keep the single request.
+- **Queued turns.** `VoiceAgent::queueTurn()` runs a turn on a queue worker (`ProcessVoiceTurn`); `VoiceAgent::turnStatus()` says where it is. Each queued turn carries an idempotency key, so a job delivered twice never bills twice. With `VOICE_QUEUE_ENABLED=true` the HTTP turn endpoint accepts `async=1` (202) and `GET /voice/sessions/{id}/queued-turns/{key}` reports the status.
+- **Browser widget:** `autoStop` ends a recording by itself once the caller goes quiet (waits for real speech first; 30 s cap), `async: true` uses queued turns and polls, and every turn now carries an `Idempotency-Key`. New `thinking` state while a queued turn runs.
+- **`php artisan voice:doctor`** checks PHP, Guzzle, the tables, the audio disk, route auth, queue settings and every provider in use (key, Azure region, a free read-only reachability call, shut-down speech models). `--offline` skips the network; exit code 1 on problems.
+- **`php artisan voice:usage`**: sessions, turns, speech minutes, tokens, cost and latency, overall or `--by-agent`, `--days`, `--tenant`, `--json`.
+- `Voice::registeredAgents()`, `VoiceAgent::sttDriverName()` / `ttsDriverName()`.
+
+### ⚠️ Heads-up: OpenAI speech models
+
+OpenAI shuts down `tts-1`, `tts-1-hd` and `gpt-4o-mini-tts` on 2027-01-06 and `whisper-1` on 2027-02-26. The defaults are **not** changed in this release (no confirmed drop-in replacement for `/v1/audio/speech`, and changing a default changes every install). `voice:doctor` warns while you use them; the README lists the providers to move to.
+
+### 📝 Docs and project
+
+- README rewritten: a plain summary, "How it works", a provider table, a Bangla section, an agent-options table, an events table, FAQ. The long design notes (idempotency, crash recovery, realtime) are kept, folded.
+- CI (GitHub Actions): PHP 8.1-8.4 on Laravel 10, 11, 12 and 13, a MySQL 8 leg (non-blocking until its first green run) and Node tests for the browser widget.
+- `SECURITY.md` (private reporting). `.gitattributes` keeps `.github/` and `tests/` out of `vendor/`. `composer.json`: clearer description and keywords; the same advisory/audit settings as laraveleasyai so the Laravel 10 test leg installs (this only affects developing the package, not apps using it).
+- Laravel 9 is no longer claimed in the docs: laraveleasyai needs `illuminate/process` ^10, so Laravel 9 cannot install it. `composer.json` is unchanged.
+
+66 new PHP tests (219 in all) and 10 Node tests.
+
+
 ## v0.3.0 — 2026-09-18
 
 Tagged and published to Packagist. Everything from here down through Phase 17 shipped in this release - Deepgram STT hardened for production (missing-key and malformed-response gaps closed, 22 tests), a third text-to-speech provider (Deepgram TTS), the existing VoiceAgent pipeline verified end-to-end and through the real HTTP endpoint with Deepgram and Together AI (including tool-calling, streaming, and streaming+tool-calling together), a tool-handler exception verified through the real HTTP turn endpoint, LLM usage/cost accounting fixed for multi-step tool-calling turns, concurrent-turn data integrity (sequence locking, atomic cost accounting), `Idempotency-Key` retry support with concurrency-safe `maxTurns` enforcement, and stale pending turn recovery with execution-ownership fencing so a crashed process's stuck turn can be safely resumed instead of `409`ing forever. Per-phase entries below, same convention as v0.1/v0.2's build-up.
