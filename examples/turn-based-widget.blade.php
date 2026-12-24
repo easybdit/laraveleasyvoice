@@ -527,6 +527,11 @@
         const widget = new VoiceWidget({
             agent: 'receptionist',
 
+            // Optional: stop recording by itself when the caller goes quiet,
+            // and/or send turns through the queue (voice.queue.enabled).
+            // autoStop: true,
+            // async: true,
+
             onStateChange: (state) => applyState(state),
 
             onLevel: (level) => { currentLevel = level; setRingIntensity(level); },

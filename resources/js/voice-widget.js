@@ -32,6 +32,13 @@ class VoiceWidget {
      * @param {(level: number) => void} [options.onLevel] - live mic input level (0-1) while recording, ~30fps.
      * @param {(level: number) => void} [options.onPlaybackLevel] - live playback level (0-1) while speaking, ~30fps.
      * @param {(percent: number) => void} [options.onUploadProgress] - upload progress (0-100) while a turn uploads.
+     * @param {boolean|Object} [options.autoStop=false] - stop recording by itself once the caller stops talking.
+     *   true, or {silenceMs=1200, threshold=0.06, minSpeechMs=250, maxMs=30000}. The turn is then sent on its own;
+     *   its result arrives through onResponse / onError.
+     * @param {boolean} [options.async=false] - send turns as queued turns (async=1) and poll until the reply is ready.
+     *   Needs voice.queue.enabled on the server.
+     * @param {number} [options.pollMs=1000] - how often to ask for a queued turn's status.
+     * @param {number} [options.pollTimeoutMs=180000] - give up waiting for a queued turn after this long.
      */
     constructor(options = {}) {
         if (!options.agent) {
@@ -50,6 +57,10 @@ class VoiceWidget {
         this.onLevel = options.onLevel || (() => {});
         this.onPlaybackLevel = options.onPlaybackLevel || (() => {});
         this.onUploadProgress = options.onUploadProgress || (() => {});
+        this.autoStop = options.autoStop ? Object.assign({}, options.autoStop === true ? {} : options.autoStop) : null;
+        this.async = Boolean(options.async);
+        this.pollMs = options.pollMs || 1000;
+        this.pollTimeoutMs = options.pollTimeoutMs || 180000;
 
         this.session = null;
         this.mediaRecorder = null;
@@ -187,11 +198,35 @@ class VoiceWidget {
         this.mediaRecorder.start();
         this.setState('recording');
 
+        const detector = this.autoStop ? new VoiceActivityDetector(this.autoStop) : null;
+        const started = Date.now();
+        let stopping = false;
+
+        const autoStopNow = () => {
+            if (stopping || this.state !== 'recording') {
+                return;
+            }
+            stopping = true;
+            // Results reach the page through onResponse/onError, which
+            // stopRecording() already calls; the promise is not needed.
+            this.stopRecording().catch(() => {});
+        };
+
         try {
             const micSource = this.getAudioContext().createMediaStreamSource(stream);
-            this.startLevelMeter(micSource, this.onLevel);
+            this.startLevelMeter(micSource, (level) => {
+                this.onLevel(level);
+                if (detector && detector.push(level, Date.now() - started) === 'stop') {
+                    autoStopNow();
+                }
+            });
         } catch (error) {
             // Metering is a visual nicety only - never let it block recording.
+            // Without it there is no level to listen to, so autoStop falls
+            // back to its maxMs limit alone.
+            if (detector) {
+                setTimeout(autoStopNow, detector.maxMs);
+            }
         }
     }
 
@@ -232,13 +267,18 @@ class VoiceWidget {
         const formData = new FormData();
         formData.append('audio', audioBlob, 'turn.webm');
 
+        const idempotencyKey = VoiceWidget.newKey();
+        if (this.async) {
+            formData.append('async', '1');
+        }
+
         return new Promise((resolve, reject) => {
             const xhr = new XMLHttpRequest();
             xhr.open('POST', `${this.baseUrl}/sessions/${this.session.id}/turns`);
             xhr.withCredentials = true;
             xhr.responseType = 'json';
 
-            const headers = this.buildHeaders();
+            const headers = this.buildHeaders({'Idempotency-Key': idempotencyKey});
             Object.keys(headers).forEach((name) => xhr.setRequestHeader(name, headers[name]));
 
             xhr.upload.addEventListener('progress', (event) => {
@@ -260,6 +300,14 @@ class VoiceWidget {
                 }
 
                 this.onUploadProgress(100);
+
+                if (xhr.status === 202 && body.status_url) {
+                    this.setState('thinking');
+                    this.waitForQueuedTurn(body.status_url).then(resolve).catch(reject);
+
+                    return;
+                }
+
                 this.onTranscript(body.transcript);
                 this.onResponse(body);
 
@@ -281,6 +329,60 @@ class VoiceWidget {
 
             xhr.send(formData);
         });
+    }
+
+    /**
+     * Polls a queued turn's status_url until it is completed or failed,
+     * then plays the reply exactly like a synchronous turn.
+     */
+    async waitForQueuedTurn(statusUrl) {
+        const deadline = Date.now() + this.pollTimeoutMs;
+
+        while (Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, this.pollMs));
+
+            let response;
+            try {
+                response = await fetch(statusUrl, {credentials: 'same-origin', headers: this.buildHeaders()});
+            } catch (error) {
+                continue; // a dropped poll is retried on the next tick
+            }
+
+            const body = await response.json().catch(() => ({}));
+
+            if (body.status === 'completed') {
+                this.onTranscript(body.transcript);
+                this.onResponse(body);
+
+                if (body.audio_url) {
+                    this.play(body.audio_url);
+                } else {
+                    this.setState('ready');
+                }
+
+                return body;
+            }
+
+            if (body.status === 'failed' || response.status === 404 || response.status === 403) {
+                const error = new Error(body.error || `Turn failed (HTTP ${response.status}).`);
+                this.setState('ready');
+                this.onError(error);
+                throw error;
+            }
+        }
+
+        const error = new Error('The reply took too long.');
+        this.setState('ready');
+        this.onError(error);
+        throw error;
+    }
+
+    static newKey() {
+        if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+            return crypto.randomUUID();
+        }
+
+        return 'vw-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
     }
 
     /** Plays a turn's response audio, replacing anything currently playing. */
@@ -352,10 +454,53 @@ class VoiceWidget {
     }
 }
 
+/**
+ * Decides when the caller has finished talking, from the mic level
+ * (0-1) that the level meter reports ~30 times a second. It waits for
+ * real speech first (so a pause before speaking does not end the turn),
+ * then ends the turn after `silenceMs` of quiet, or at `maxMs` anyway.
+ */
+class VoiceActivityDetector {
+    constructor({silenceMs = 1200, threshold = 0.06, minSpeechMs = 250, maxMs = 30000} = {}) {
+        this.silenceMs = silenceMs;
+        this.threshold = threshold;
+        this.minSpeechMs = minSpeechMs;
+        this.maxMs = maxMs;
+        this.speechMs = 0;
+        this.lastLoudAt = null;
+        this.lastAt = null;
+    }
+
+    /** @returns {'stop'|null} */
+    push(level, atMs) {
+        const step = this.lastAt === null ? 0 : Math.max(0, atMs - this.lastAt);
+        this.lastAt = atMs;
+
+        if (atMs >= this.maxMs) {
+            return 'stop';
+        }
+
+        if (level >= this.threshold) {
+            this.speechMs += step;
+            this.lastLoudAt = atMs;
+
+            return null;
+        }
+
+        if (this.speechMs >= this.minSpeechMs && this.lastLoudAt !== null && atMs - this.lastLoudAt >= this.silenceMs) {
+            return 'stop';
+        }
+
+        return null;
+    }
+}
+
 if (typeof window !== 'undefined') {
     window.VoiceWidget = VoiceWidget;
+    window.VoiceActivityDetector = VoiceActivityDetector;
 }
 
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = VoiceWidget;
+    module.exports.VoiceActivityDetector = VoiceActivityDetector;
 }
