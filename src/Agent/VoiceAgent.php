@@ -59,6 +59,18 @@ class VoiceAgent
     {
     }
 
+    /** The STT provider name this agent uses (null = voice.stt.default). */
+    public function sttDriverName(): ?string
+    {
+        return $this->sttDriver;
+    }
+
+    /** The TTS provider name this agent uses (null = voice.tts.default). */
+    public function ttsDriverName(): ?string
+    {
+        return $this->ttsDriver;
+    }
+
     public function stt(string $driver): static
     {
         $this->sttDriver = $driver;

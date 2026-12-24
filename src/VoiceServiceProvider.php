@@ -2,7 +2,9 @@
 
 namespace EasyAI\LaravelVoice;
 
+use EasyAI\LaravelVoice\Console\DoctorCommand;
 use EasyAI\LaravelVoice\Console\InstallCommand;
+use EasyAI\LaravelVoice\Console\UsageCommand;
 use EasyAI\LaravelVoice\Managers\SpeechToTextManager;
 use EasyAI\LaravelVoice\Managers\TextToSpeechManager;
 use Illuminate\Support\Facades\Route;
@@ -60,7 +62,7 @@ class VoiceServiceProvider extends ServiceProvider
                 __DIR__.'/../resources/js/voice-realtime-deepgram.js' => public_path('vendor/laraveleasyvoice/voice-realtime-deepgram.js'),
             ], 'voice-assets');
 
-            $this->commands([InstallCommand::class]);
+            $this->commands([InstallCommand::class, DoctorCommand::class, UsageCommand::class]);
         }
     }
 }

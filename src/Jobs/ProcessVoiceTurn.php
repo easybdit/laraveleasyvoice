@@ -38,7 +38,7 @@ class ProcessVoiceTurn implements ShouldQueue
         public array $options = [],
     ) {
         $this->tries = max(1, (int) config('voice.queue.tries', 1));
-        $this->timeout = max(1, (int) config('voice.queue.timeout', 600));
+        $this->timeout = max(1, (int) config('voice.queue.timeout', 280));
     }
 
     public function handle(): void
