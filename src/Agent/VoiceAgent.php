@@ -48,6 +48,8 @@ class VoiceAgent
 
     protected bool $streaming = false;
 
+    protected ?string $language = null;
+
     public function __construct(protected string $name, protected VoiceManager $voice)
     {
     }
@@ -122,6 +124,21 @@ class VoiceAgent
      * complete final text once the turn finishes, since none of the
      * shipped TTS providers support streaming audio output.
      */
+    /**
+     * The language this agent listens and speaks in (e.g. "bn", "en",
+     * "bn-BD"). Sent to STT as its language hint and to TTS as the
+     * speech language (used by providers that pick a voice by language,
+     * such as Azure and Google). Order, first one set wins: the per-call
+     * $options['stt'|'tts']['language'], the session's own `language`
+     * column, this value, then config('voice.language').
+     */
+    public function language(?string $language): static
+    {
+        $this->language = $language === '' ? null : $language;
+
+        return $this;
+    }
+
     public function streamResponses(bool $enabled = true): static
     {
         $this->streaming = $enabled;
@@ -280,7 +297,7 @@ class VoiceAgent
         }
 
         try {
-            $transcription = $this->voice->stt($this->sttDriver)->transcribe($audioFilePath, $options['stt'] ?? []);
+            $transcription = $this->voice->stt($this->sttDriver)->transcribe($audioFilePath, $this->sttOptions($session, $options));
         } catch (\Throwable $e) {
             if (! $this->guardedTurnUpdate($userTurn, ['status' => 'failed', 'error_message' => $e->getMessage()])) {
                 throw $this->ownershipLostException($userTurn);
@@ -479,7 +496,7 @@ class VoiceAgent
         }
 
         try {
-            $audio = $this->voice->tts($this->ttsDriver)->synthesize($assistantTurn->transcript, $options['tts'] ?? []);
+            $audio = $this->voice->tts($this->ttsDriver)->synthesize($assistantTurn->transcript, $this->ttsOptions($session, $options));
             $path = $this->storeAudio($session, $assistantTurn, $audio);
 
             $ttsDurationMs = $audio->durationSeconds !== null
@@ -521,6 +538,53 @@ class VoiceAgent
      * maintaining a second conversation store. Runs before TTS so a
      * synthesis failure never prevents the exchange from being recorded.
      */
+    /**
+     * STT options for one turn: the caller's own $options['stt'] first,
+     * then the language fallbacks described on language().
+     */
+    protected function sttOptions(VoiceSession $session, array $options): array
+    {
+        $stt = $options['stt'] ?? [];
+
+        $language = $this->resolveLanguage($session);
+        if ($language !== null && ! array_key_exists('language', $stt)) {
+            $stt['language'] = $language;
+        }
+
+        return $stt;
+    }
+
+    /**
+     * TTS options for one turn: the caller's own $options['tts'] first,
+     * then the session's `voice` column and the language fallbacks.
+     */
+    protected function ttsOptions(VoiceSession $session, array $options): array
+    {
+        $tts = $options['tts'] ?? [];
+
+        if ($session->voice !== null && $session->voice !== '' && ! array_key_exists('voice', $tts)) {
+            $tts['voice'] = $session->voice;
+        }
+
+        $language = $this->resolveLanguage($session);
+        if ($language !== null && ! array_key_exists('language', $tts)) {
+            $tts['language'] = $language;
+        }
+
+        return $tts;
+    }
+
+    protected function resolveLanguage(VoiceSession $session): ?string
+    {
+        foreach ([$session->language, $this->language, config('voice.language')] as $candidate) {
+            if (is_string($candidate) && $candidate !== '') {
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+
     protected function mirrorIntoChatHistory(VoiceSession $session, VoiceTurn $userTurn, VoiceTurn $assistantTurn): void
     {
         if ($session->chat_session_id === null) {
@@ -927,10 +991,32 @@ class VoiceAgent
             ->all();
     }
 
+    /**
+     * File extension for a synthesized audio mime type, so the playback
+     * route serves the right Content-Type. Anything unknown keeps the
+     * old ".audio" name.
+     */
+    public static function extensionForMime(string $mimeType): string
+    {
+        $mime = strtolower(trim(explode(';', $mimeType)[0]));
+
+        return match ($mime) {
+            'audio/mpeg', 'audio/mp3' => 'mp3',
+            'audio/wav', 'audio/wave', 'audio/x-wav' => 'wav',
+            'audio/ogg', 'audio/opus' => 'ogg',
+            'audio/aac' => 'aac',
+            'audio/flac' => 'flac',
+            'audio/webm' => 'webm',
+            'audio/pcm', 'audio/l16' => 'pcm',
+            'audio/basic' => 'ulaw',
+            default => 'audio',
+        };
+    }
+
     protected function storeAudio(VoiceSession $session, VoiceTurn $turn, \EasyAI\LaravelVoice\Support\AudioResult $audio): string
     {
         $disk = config('voice.storage.disk', 'local');
-        $extension = str_contains($audio->mimeType, 'mpeg') ? 'mp3' : 'audio';
+        $extension = self::extensionForMime($audio->mimeType);
         $path = "voice/{$session->id}/{$turn->id}.{$extension}";
 
         \Illuminate\Support\Facades\Storage::disk($disk)->put($path, $audio->binary);

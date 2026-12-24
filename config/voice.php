@@ -4,6 +4,18 @@ return [
 
     /*
     |--------------------------------------------------------------------
+    | Default language
+    |--------------------------------------------------------------------
+    |
+    | Used when neither the call, the session nor the agent names one
+    | (see VoiceAgent::language()). Leave it null to let the STT model
+    | detect the language itself. Example: 'bn' for Bangla.
+    |
+    */
+    'language' => env('VOICE_LANGUAGE'),
+
+    /*
+    |--------------------------------------------------------------------
     | Speech-to-Text
     |--------------------------------------------------------------------
     |

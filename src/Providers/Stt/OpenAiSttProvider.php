@@ -36,7 +36,9 @@ class OpenAiSttProvider implements SpeechToTextProvider
                 ->attach('file', file_get_contents($audioFilePath), basename($audioFilePath))
                 ->post($url, array_filter([
                     'model' => $options['model'] ?? $this->config['model'] ?? 'whisper-1',
-                    'language' => $options['language'] ?? null,
+                    // Whisper-style endpoints take ISO-639-1 only ("bn"),
+                    // and reject a regional tag like "bn-BD" with a 400.
+                    'language' => self::isoLanguage($options['language'] ?? null),
                     'prompt' => $options['prompt'] ?? null,
                     // verbose_json is the only response_format that returns
                     // 'duration' - without it TranscriptionResult's
@@ -60,7 +62,7 @@ class OpenAiSttProvider implements SpeechToTextProvider
 
             return new TranscriptionResult(
                 text: (string) ($data['text'] ?? ''),
-                language: $options['language'] ?? ($data['language'] ?? null),
+                language: self::isoLanguage($options['language'] ?? null) ?? ($data['language'] ?? null),
                 durationSeconds: isset($data['duration']) ? (float) $data['duration'] : null,
                 raw: $data,
             );
@@ -75,5 +77,17 @@ class OpenAiSttProvider implements SpeechToTextProvider
                 $e
             );
         }
+    }
+
+    /**
+     * "bn-BD" -> "bn"; "bn" and null stay as they are.
+     */
+    public static function isoLanguage(?string $language): ?string
+    {
+        if ($language === null || trim($language) === '') {
+            return null;
+        }
+
+        return strtolower(preg_split('/[-_]/', trim($language))[0]);
     }
 }
