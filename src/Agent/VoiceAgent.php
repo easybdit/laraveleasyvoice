@@ -10,6 +10,7 @@ use EasyAI\LaravelVoice\Events\ResponseChunkReceived;
 use EasyAI\LaravelVoice\Events\ResponseSynthesized;
 use EasyAI\LaravelVoice\Events\SessionEnded;
 use EasyAI\LaravelVoice\Events\SessionStarted;
+use EasyAI\LaravelVoice\Events\SpeechChunkSynthesized;
 use EasyAI\LaravelVoice\Events\SpeechTranscribed;
 use EasyAI\LaravelVoice\Events\ToolCallCompleted;
 use EasyAI\LaravelVoice\Events\ToolCallStarted;
@@ -22,7 +23,9 @@ use EasyAI\LaravelVoice\Exceptions\VoiceException;
 use EasyAI\LaravelVoice\Exceptions\VoiceLimitExceededException;
 use EasyAI\LaravelVoice\Models\VoiceSession;
 use EasyAI\LaravelVoice\Models\VoiceTurn;
+use EasyAI\LaravelVoice\Support\AudioResult;
 use EasyAI\LaravelVoice\Support\CurrentVoiceSession;
+use EasyAI\LaravelVoice\Support\SpeechChunker;
 use EasyAI\LaravelVoice\VoiceManager;
 use Illuminate\Support\Facades\DB;
 
@@ -49,6 +52,8 @@ class VoiceAgent
     protected bool $streaming = false;
 
     protected ?string $language = null;
+
+    protected ?int $chunkChars = null;
 
     public function __construct(protected string $name, protected VoiceManager $voice)
     {
@@ -135,6 +140,22 @@ class VoiceAgent
     public function language(?string $language): static
     {
         $this->language = $language === '' ? null : $language;
+
+        return $this;
+    }
+
+    /**
+     * Opt-in: speak a long reply as several TTS requests of at most
+     * $maxChars characters each, cut on sentence ends ("." "!" "?" "।").
+     * Each piece fires SpeechChunkSynthesized as soon as it is ready, and
+     * the pieces are joined into the one stored audio file. Joining works
+     * for MP3, AAC, WAV, PCM and mu-law output; for any other format
+     * (Ogg/Opus, WebM) the reply is sent as one request, as before.
+     * Pass null to turn it off.
+     */
+    public function speakInChunks(?int $maxChars = 400): static
+    {
+        $this->chunkChars = $maxChars === null ? null : max(1, $maxChars);
 
         return $this;
     }
@@ -496,7 +517,7 @@ class VoiceAgent
         }
 
         try {
-            $audio = $this->voice->tts($this->ttsDriver)->synthesize($assistantTurn->transcript, $this->ttsOptions($session, $options));
+            $audio = $this->synthesizeReply($session, $assistantTurn, (string) $assistantTurn->transcript, $this->ttsOptions($session, $options));
             $path = $this->storeAudio($session, $assistantTurn, $audio);
 
             $ttsDurationMs = $audio->durationSeconds !== null
@@ -538,6 +559,53 @@ class VoiceAgent
      * maintaining a second conversation store. Runs before TTS so a
      * synthesis failure never prevents the exchange from being recorded.
      */
+    /**
+     * One TTS request for the whole reply, or - with speakInChunks() on
+     * and a reply longer than the limit - one request per piece, joined.
+     */
+    protected function synthesizeReply(VoiceSession $session, VoiceTurn $turn, string $text, array $ttsOptions): AudioResult
+    {
+        $tts = $this->voice->tts($this->ttsDriver);
+
+        if ($this->chunkChars === null) {
+            return $tts->synthesize($text, $ttsOptions);
+        }
+
+        $pieces = SpeechChunker::split($text, $this->chunkChars);
+        $total = count($pieces);
+
+        if ($total <= 1) {
+            $audio = $tts->synthesize($text, $ttsOptions);
+            event(new SpeechChunkSynthesized($session, $turn, 0, 1, trim($text), $audio));
+
+            return $audio;
+        }
+
+        $results = [];
+
+        foreach ($pieces as $index => $piece) {
+            $audio = $tts->synthesize($piece, $ttsOptions);
+
+            if ($index === 0 && ! SpeechChunker::canJoin($audio->mimeType)) {
+                // This output format cannot be joined; speak the whole
+                // reply in one request instead (the pre-chunking path).
+                $whole = $tts->synthesize($text, $ttsOptions);
+                event(new SpeechChunkSynthesized($session, $turn, 0, 1, trim($text), $whole));
+
+                return $whole;
+            }
+
+            if (! $this->stillOwnsTurn($turn)) {
+                throw $this->ownershipLostException($turn);
+            }
+
+            event(new SpeechChunkSynthesized($session, $turn, $index, $total, $piece, $audio));
+            $results[] = $audio;
+        }
+
+        return SpeechChunker::join($results);
+    }
+
     /**
      * STT options for one turn: the caller's own $options['stt'] first,
      * then the language fallbacks described on language().
@@ -1013,7 +1081,7 @@ class VoiceAgent
         };
     }
 
-    protected function storeAudio(VoiceSession $session, VoiceTurn $turn, \EasyAI\LaravelVoice\Support\AudioResult $audio): string
+    protected function storeAudio(VoiceSession $session, VoiceTurn $turn, AudioResult $audio): string
     {
         $disk = config('voice.storage.disk', 'local');
         $extension = self::extensionForMime($audio->mimeType);
