@@ -26,6 +26,12 @@ class OpenAiSttProvider implements SpeechToTextProvider
         if ($size === false || $size > $maxSize) {
             throw new \InvalidArgumentException("Audio file exceeds the maximum allowed size of {$maxSize} bytes.");
         }
+        // An empty upload (a recording that captured nothing) would
+        // otherwise reach the provider - or, on Laravel 10, be dropped from
+        // the multipart body - and come back as a confusing error.
+        if ($size === 0) {
+            throw new \InvalidArgumentException('Audio file is empty.');
+        }
 
         $url = rtrim($this->config['url'] ?? '', '/').'/audio/transcriptions';
 

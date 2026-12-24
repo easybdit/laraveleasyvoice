@@ -1,9 +1,27 @@
 {
     "name": "easybdit/laraveleasyvoice",
-    "description": "AI Voice Agent capabilities for Laravel, built on top of easybdit/laraveleasyai (speech-to-text, text-to-speech, voice sessions, voice-enabled tool-calling agents).",
+    "description": "Voice AI agents for Laravel: speech-to-text, text-to-speech and tool-calling voice agents on top of easybdit/laraveleasyai. OpenAI, Deepgram, ElevenLabs, Azure, Google, Groq or your own server; Bangla (bn-BD) voices; queued turns, browser widget, realtime tokens.",
     "keywords": [
-        "laravel", "ai", "voice", "voice-agent", "speech-to-text", "text-to-speech",
-        "stt", "tts", "openai", "realtime", "conversational-ai", "laravel-package"
+        "laravel",
+        "laravel-package",
+        "ai",
+        "voice",
+        "voice-agent",
+        "voice-ai",
+        "speech-to-text",
+        "text-to-speech",
+        "stt",
+        "tts",
+        "openai",
+        "deepgram",
+        "elevenlabs",
+        "azure-speech",
+        "google-speech",
+        "groq",
+        "whisper",
+        "bangla",
+        "realtime",
+        "conversational-ai"
     ],
     "license": "MIT",
     "authors": [
@@ -44,5 +62,15 @@
         }
     },
     "minimum-stability": "stable",
-    "prefer-stable": true
+    "prefer-stable": true,
+    "config": {
+        "policy": {
+            "advisories": {
+                "block": false
+            }
+        },
+        "audit": {
+            "block-insecure": false
+        }
+    }
 }

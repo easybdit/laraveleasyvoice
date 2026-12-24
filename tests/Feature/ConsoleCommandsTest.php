@@ -11,6 +11,15 @@ use Illuminate\Support\Facades\Http;
 
 class ConsoleCommandsTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        // Artisan::output() is empty on Laravel 10 while console output
+        // is mocked (the default in tests).
+        $this->withoutMockingConsoleOutput();
+    }
+
     protected function doctor(array $args = ['--offline' => true]): array
     {
         $code = Artisan::call('voice:doctor', $args);

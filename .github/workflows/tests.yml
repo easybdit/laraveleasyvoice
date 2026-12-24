@@ -1,0 +1,131 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Laravel 10 is the oldest the AI package underneath can run on
+          # (easybdit/laraveleasyai needs illuminate/process ^10).
+          - php: '8.1'
+            laravel: '10.*'
+            testbench: '8.*'
+          - php: '8.3'
+            laravel: '11.*'
+            testbench: '9.*'
+          - php: '8.2'
+            laravel: '12.*'
+            testbench: '10.*'
+          - php: '8.4'
+            laravel: '12.*'
+            testbench: '10.*'
+          - php: '8.3'
+            laravel: '13.*'
+            testbench: '11.*'
+          - php: '8.4'
+            laravel: '13.*'
+            testbench: '11.*'
+
+    name: PHP ${{ matrix.php }} - Laravel ${{ matrix.laravel }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+
+      - name: Install dependencies
+        run: |
+          composer require "illuminate/support:${{ matrix.laravel }}" "illuminate/http:${{ matrix.laravel }}" "orchestra/testbench:${{ matrix.testbench }}" --no-update
+          composer update --no-interaction --prefer-dist
+
+      # Failure headers become ::error:: annotations, which the public
+      # checks API returns without signing in (raw logs need a login).
+      - name: Run tests
+        run: |
+          set +e
+          vendor/bin/phpunit 2>&1 | tee /tmp/phpunit-output.txt
+          EXIT_CODE=${PIPESTATUS[0]}
+          if [ $EXIT_CODE -ne 0 ]; then
+            grep -A2 -E '^[0-9]+\) ' /tmp/phpunit-output.txt | head -n 40 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            echo "::error::$(tail -n 5 /tmp/phpunit-output.txt | tr '\n' ' ')"
+          fi
+          exit $EXIT_CODE
+
+  # Turn claiming uses row locks and unique indexes; SQLite alone does not
+  # show how MySQL behaves there.
+  mysql:
+    name: MySQL 8
+    runs-on: ubuntu-latest
+    # New in v0.4.0 and not yet run anywhere else: reported, but does not
+    # block a merge until it has passed once.
+    continue-on-error: true
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: yes
+          MYSQL_USER: voice
+          MYSQL_PASSWORD: voice
+          MYSQL_DATABASE: voice_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      VOICE_TEST_DB: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_DATABASE: voice_test
+      DB_USERNAME: voice
+      DB_PASSWORD: voice
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_mysql
+          coverage: none
+
+      - name: Install dependencies
+        run: composer update --no-interaction --prefer-dist
+
+      - name: Wait for MySQL
+        run: |
+          for i in $(seq 1 30); do
+            php -r 'new PDO("mysql:host=127.0.0.1;port=3306;dbname=voice_test", "voice", "voice");' 2>/dev/null && exit 0
+            sleep 2
+          done
+          echo "::error::MySQL did not accept connections in 60s"; exit 1
+
+      - name: Run tests
+        run: vendor/bin/phpunit
+
+  browser-js:
+    name: Browser widget (Node)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check resources/js/voice-widget.js && node --check resources/js/voice-realtime.js && node --check resources/js/voice-realtime-deepgram.js
+      - run: node --test tests/js/*.test.js
