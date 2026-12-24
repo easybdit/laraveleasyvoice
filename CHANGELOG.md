@@ -32,7 +32,7 @@ OpenAI shuts down `tts-1`, `tts-1-hd` and `gpt-4o-mini-tts` on 2027-01-06 and `w
 ### 📝 Docs and project
 
 - README rewritten: a plain summary, "How it works", a provider table, a Bangla section, an agent-options table, an events table, FAQ. The long design notes (idempotency, crash recovery, realtime) are kept, folded.
-- CI (GitHub Actions): PHP 8.1-8.4 on Laravel 10, 11, 12 and 13, a MySQL 8 leg (non-blocking until its first green run) and Node tests for the browser widget.
+- CI (GitHub Actions): PHP 8.1-8.4 on Laravel 10, 11, 12 and 13, a MySQL 8 leg and Node tests for the browser widget.
 - `SECURITY.md` (private reporting). `.gitattributes` keeps `.github/` and `tests/` out of `vendor/`. `composer.json`: clearer description and keywords; the same advisory/audit settings as laraveleasyai so the Laravel 10 test leg installs (this only affects developing the package, not apps using it).
 - Laravel 9 is no longer claimed in the docs: laraveleasyai needs `illuminate/process` ^10, so Laravel 9 cannot install it. `composer.json` is unchanged.
 

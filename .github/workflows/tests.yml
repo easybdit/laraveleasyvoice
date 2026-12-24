@@ -70,9 +70,6 @@ jobs:
   mysql:
     name: MySQL 8
     runs-on: ubuntu-latest
-    # New in v0.4.0 and not yet run anywhere else: reported, but does not
-    # block a merge until it has passed once.
-    continue-on-error: true
     services:
       mysql:
         image: mysql:8.0
