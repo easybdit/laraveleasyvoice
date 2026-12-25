@@ -26,17 +26,32 @@ class OpenAiSttProvider implements SpeechToTextProvider
         if ($size === false || $size > $maxSize) {
             throw new \InvalidArgumentException("Audio file exceeds the maximum allowed size of {$maxSize} bytes.");
         }
+        // An empty upload (a recording that captured nothing) would
+        // otherwise reach the provider - or, on Laravel 10, be dropped from
+        // the multipart body - and come back as a confusing error.
+        if ($size === 0) {
+            throw new \InvalidArgumentException('Audio file is empty.');
+        }
 
         $url = rtrim($this->config['url'] ?? '', '/').'/audio/transcriptions';
 
         try {
-            $response = Http::timeout((int) ($this->config['timeout'] ?? 60))
-                ->withToken($this->config['api_key'] ?? '')
+            $http = Http::timeout((int) ($this->config['timeout'] ?? 60));
+
+            // A local OpenAI-compatible server often needs no key; an
+            // empty "Bearer " header is then left out, not sent.
+            if (trim((string) ($this->config['api_key'] ?? '')) !== '') {
+                $http = $http->withToken((string) $this->config['api_key']);
+            }
+
+            $response = $http
                 ->retry((int) ($this->config['retries'] ?? 2), (int) ($this->config['retry_sleep_ms'] ?? 250))
                 ->attach('file', file_get_contents($audioFilePath), basename($audioFilePath))
                 ->post($url, array_filter([
                     'model' => $options['model'] ?? $this->config['model'] ?? 'whisper-1',
-                    'language' => $options['language'] ?? null,
+                    // Whisper-style endpoints take ISO-639-1 only ("bn"),
+                    // and reject a regional tag like "bn-BD" with a 400.
+                    'language' => self::isoLanguage($options['language'] ?? null),
                     'prompt' => $options['prompt'] ?? null,
                     // verbose_json is the only response_format that returns
                     // 'duration' - without it TranscriptionResult's
@@ -60,7 +75,7 @@ class OpenAiSttProvider implements SpeechToTextProvider
 
             return new TranscriptionResult(
                 text: (string) ($data['text'] ?? ''),
-                language: $options['language'] ?? ($data['language'] ?? null),
+                language: self::isoLanguage($options['language'] ?? null) ?? ($data['language'] ?? null),
                 durationSeconds: isset($data['duration']) ? (float) $data['duration'] : null,
                 raw: $data,
             );
@@ -75,5 +90,17 @@ class OpenAiSttProvider implements SpeechToTextProvider
                 $e
             );
         }
+    }
+
+    /**
+     * "bn-BD" -> "bn"; "bn" and null stay as they are.
+     */
+    public static function isoLanguage(?string $language): ?string
+    {
+        if ($language === null || trim($language) === '') {
+            return null;
+        }
+
+        return strtolower(preg_split('/[-_]/', trim($language))[0]);
     }
 }

@@ -43,6 +43,14 @@ class VoiceManager
         $this->agentFactories[$name] = $factory;
     }
 
+    /**
+     * @return string[] the names given to registerAgent()
+     */
+    public function registeredAgents(): array
+    {
+        return array_keys($this->agentFactories);
+    }
+
     public function agent(string $name): VoiceAgent
     {
         if (! isset($this->agentFactories[$name])) {

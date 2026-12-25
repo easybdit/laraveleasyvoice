@@ -3,23 +3,45 @@
 namespace EasyAI\LaravelVoice\Managers;
 
 use EasyAI\LaravelVoice\Providers\Stt\DeepgramSttProvider;
+use EasyAI\LaravelVoice\Providers\Stt\GoogleSttProvider;
 use EasyAI\LaravelVoice\Providers\Stt\OpenAiSttProvider;
 use Illuminate\Support\Manager;
 
 class SpeechToTextManager extends Manager
 {
+    /**
+     * Provider type => class. A config entry under voice.stt.providers
+     * may name its type with 'driver' (e.g. the shipped 'groq' and
+     * 'local' entries are 'driver' => 'openai'), so any number of
+     * OpenAI-compatible endpoints can sit side by side under their own
+     * names. An entry without 'driver' uses its own name as the type.
+     */
+    public const DRIVERS = [
+        'openai' => OpenAiSttProvider::class,
+        'deepgram' => DeepgramSttProvider::class,
+        'google' => GoogleSttProvider::class,
+    ];
+
     public function getDefaultDriver()
     {
         return $this->config->get('voice.stt.default', 'openai');
     }
 
-    protected function createOpenaiDriver(): OpenAiSttProvider
+    protected function createDriver($driver)
     {
-        return new OpenAiSttProvider($this->config->get('voice.stt.providers.openai', []));
-    }
+        if (isset($this->customCreators[$driver])) {
+            return parent::createDriver($driver);
+        }
 
-    protected function createDeepgramDriver(): DeepgramSttProvider
-    {
-        return new DeepgramSttProvider($this->config->get('voice.stt.providers.deepgram', []));
+        $config = $this->config->get("voice.stt.providers.{$driver}");
+        $type = is_array($config) && isset($config['driver']) ? (string) $config['driver'] : $driver;
+
+        if (isset(static::DRIVERS[$type])) {
+            $class = static::DRIVERS[$type];
+
+            return new $class(is_array($config) ? $config : []);
+        }
+
+        return parent::createDriver($driver);
     }
 }

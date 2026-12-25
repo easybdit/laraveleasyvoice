@@ -87,7 +87,7 @@ class VoiceHttpTest extends TestCase
 
         $sessionId = $this->postJson('/voice/sessions', ['agent' => 'receptionist'])->json('id');
 
-        $audio = UploadedFile::fake()->create('speech.mp3', 10, 'audio/mpeg');
+        $audio = UploadedFile::fake()->createWithContent('speech.mp3', str_repeat("\0", 10 * 1024));
 
         $response = $this->post("/voice/sessions/{$sessionId}/turns", ['audio' => $audio]);
 
@@ -122,7 +122,7 @@ class VoiceHttpTest extends TestCase
         ]);
 
         $sessionId = $this->postJson('/voice/sessions', ['agent' => 'receptionist'])->json('id');
-        $audio = UploadedFile::fake()->create('speech.mp3', 10, 'audio/mpeg');
+        $audio = UploadedFile::fake()->createWithContent('speech.mp3', str_repeat("\0", 10 * 1024));
 
         $this->post("/voice/sessions/{$sessionId}/turns", ['audio' => $audio])->assertOk();
 
@@ -159,7 +159,7 @@ class VoiceHttpTest extends TestCase
         ]);
 
         $sessionId = $this->postJson('/voice/sessions', ['agent' => 'receptionist'])->json('id');
-        $audio = UploadedFile::fake()->create('speech.mp3', 10, 'audio/mpeg');
+        $audio = UploadedFile::fake()->createWithContent('speech.mp3', str_repeat("\0", 10 * 1024));
 
         $response = $this->post("/voice/sessions/{$sessionId}/turns", ['audio' => $audio]);
 
@@ -214,7 +214,7 @@ class VoiceHttpTest extends TestCase
         ]);
 
         $sessionId = $this->postJson('/voice/sessions', ['agent' => 'receptionist'])->json('id');
-        $audio = UploadedFile::fake()->create('speech.mp3', 10, 'audio/mpeg');
+        $audio = UploadedFile::fake()->createWithContent('speech.mp3', str_repeat("\0", 10 * 1024));
         $audioUrl = $this->post("/voice/sessions/{$sessionId}/turns", ['audio' => $audio])->json('audio_url');
 
         $this->actingAsFakeUser(2);

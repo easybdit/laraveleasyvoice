@@ -4,6 +4,18 @@ return [
 
     /*
     |--------------------------------------------------------------------
+    | Default language
+    |--------------------------------------------------------------------
+    |
+    | Used when neither the call, the session nor the agent names one
+    | (see VoiceAgent::language()). Leave it null to let the STT model
+    | detect the language itself. Example: 'bn' for Bangla.
+    |
+    */
+    'language' => env('VOICE_LANGUAGE'),
+
+    /*
+    |--------------------------------------------------------------------
     | Speech-to-Text
     |--------------------------------------------------------------------
     |
@@ -42,6 +54,49 @@ return [
                 'model' => env('VOICE_DEEPGRAM_STT_MODEL', 'nova-2'),
                 'timeout' => env('VOICE_DEEPGRAM_STT_TIMEOUT', 60),
                 'max_file_size' => env('VOICE_STT_MAX_FILE_SIZE', 25 * 1024 * 1024),
+                'retries' => env('VOICE_STT_RETRIES', 2),
+                'retry_sleep_ms' => env('VOICE_STT_RETRY_SLEEP_MS', 250),
+            ],
+
+            // Groq's hosted Whisper - OpenAI-compatible, fast and cheap.
+            // 'driver' => 'openai' reuses the OpenAI provider class with
+            // this entry's own key and URL.
+            'groq' => [
+                'driver' => 'openai',
+                'api_key' => env('VOICE_GROQ_API_KEY', env('GROQ_API_KEY')),
+                'url' => env('VOICE_GROQ_BASE_URL', 'https://api.groq.com/openai/v1'),
+                'model' => env('VOICE_GROQ_STT_MODEL', 'whisper-large-v3-turbo'),
+                'timeout' => env('VOICE_GROQ_STT_TIMEOUT', 60),
+                'max_file_size' => env('VOICE_GROQ_STT_MAX_FILE_SIZE', 25 * 1024 * 1024),
+                'retries' => env('VOICE_STT_RETRIES', 2),
+                'retry_sleep_ms' => env('VOICE_STT_RETRY_SLEEP_MS', 250),
+            ],
+
+            // Your own OpenAI-compatible speech server (for example
+            // faster-whisper behind Speaches) - no audio leaves your
+            // network. No key is sent when api_key is empty.
+            'local' => [
+                'driver' => 'openai',
+                'api_key' => env('VOICE_LOCAL_STT_API_KEY'),
+                'url' => env('VOICE_LOCAL_STT_URL', 'http://127.0.0.1:8000/v1'),
+                'model' => env('VOICE_LOCAL_STT_MODEL', 'Systran/faster-whisper-small'),
+                'timeout' => env('VOICE_LOCAL_STT_TIMEOUT', 120),
+                'max_file_size' => env('VOICE_STT_MAX_FILE_SIZE', 25 * 1024 * 1024),
+                'retries' => env('VOICE_STT_RETRIES', 2),
+                'retry_sleep_ms' => env('VOICE_STT_RETRY_SLEEP_MS', 250),
+            ],
+
+            // Google Cloud Speech-to-Text v1 (synchronous: ~1 minute,
+            // 10 MB per turn). Bangla: bn-BD.
+            'google' => [
+                'api_key' => env('VOICE_GOOGLE_API_KEY'),
+                'url' => env('VOICE_GOOGLE_STT_BASE_URL', 'https://speech.googleapis.com/v1'),
+                'language' => env('VOICE_GOOGLE_STT_LANGUAGE', 'en-US'),
+                'language_aliases' => ['bn' => 'bn-BD', 'en' => 'en-US', 'hi' => 'hi-IN', 'ur' => 'ur-PK', 'ar' => 'ar-SA'],
+                'model' => env('VOICE_GOOGLE_STT_MODEL'),
+                'sample_rate' => env('VOICE_GOOGLE_STT_SAMPLE_RATE', 48000),
+                'timeout' => env('VOICE_GOOGLE_STT_TIMEOUT', 60),
+                'max_file_size' => env('VOICE_GOOGLE_STT_MAX_FILE_SIZE', 10 * 1024 * 1024),
                 'retries' => env('VOICE_STT_RETRIES', 2),
                 'retry_sleep_ms' => env('VOICE_STT_RETRY_SLEEP_MS', 250),
             ],
@@ -121,6 +176,57 @@ return [
                 'retries' => env('VOICE_TTS_RETRIES', 2),
                 'retry_sleep_ms' => env('VOICE_TTS_RETRY_SLEEP_MS', 250),
             ],
+
+            // Azure AI Speech - has Bangladeshi Bangla neural voices
+            // (bn-BD-NabanitaNeural, bn-BD-PradeepNeural). 'voices' picks
+            // a voice by the turn's language when no voice is given.
+            'azure' => [
+                'api_key' => env('VOICE_AZURE_SPEECH_KEY'),
+                'region' => env('VOICE_AZURE_SPEECH_REGION'),
+                'url' => env('VOICE_AZURE_TTS_URL'),
+                'voice' => env('VOICE_AZURE_TTS_VOICE', 'en-US-JennyNeural'),
+                'voices' => [
+                    'bn' => env('VOICE_AZURE_TTS_VOICE_BN', 'bn-BD-NabanitaNeural'),
+                    'en' => env('VOICE_AZURE_TTS_VOICE_EN', 'en-US-JennyNeural'),
+                ],
+                'format' => env('VOICE_AZURE_TTS_FORMAT', 'audio-24khz-48kbitrate-mono-mp3'),
+                'timeout' => env('VOICE_AZURE_TTS_TIMEOUT', 60),
+                'max_input_length' => env('VOICE_AZURE_TTS_MAX_INPUT_LENGTH', 5000),
+                'retries' => env('VOICE_TTS_RETRIES', 2),
+                'retry_sleep_ms' => env('VOICE_TTS_RETRY_SLEEP_MS', 250),
+            ],
+
+            // Google Cloud Text-to-Speech. Google lists its Bengali voices
+            // under bn-IN; 'bn' is mapped there by language_aliases.
+            'google' => [
+                'api_key' => env('VOICE_GOOGLE_API_KEY'),
+                'url' => env('VOICE_GOOGLE_TTS_BASE_URL', 'https://texttospeech.googleapis.com/v1'),
+                'voice' => env('VOICE_GOOGLE_TTS_VOICE'),
+                'language' => env('VOICE_GOOGLE_TTS_LANGUAGE', 'en-US'),
+                'language_aliases' => ['bn' => 'bn-IN', 'en' => 'en-US', 'hi' => 'hi-IN', 'ur' => 'ur-IN', 'ar' => 'ar-XA'],
+                'format' => env('VOICE_GOOGLE_TTS_FORMAT', 'MP3'),
+                'timeout' => env('VOICE_GOOGLE_TTS_TIMEOUT', 60),
+                // Google's cap is 5000 BYTES (Bangla is 3 bytes a letter).
+                'max_input_bytes' => env('VOICE_GOOGLE_TTS_MAX_INPUT_BYTES', 5000),
+                'retries' => env('VOICE_TTS_RETRIES', 2),
+                'retry_sleep_ms' => env('VOICE_TTS_RETRY_SLEEP_MS', 250),
+            ],
+
+            // Your own OpenAI-compatible speech server (/v1/audio/speech,
+            // for example Speaches or openedai-speech). Set the model and
+            // voice your server offers.
+            'local' => [
+                'driver' => 'openai',
+                'api_key' => env('VOICE_LOCAL_TTS_API_KEY'),
+                'url' => env('VOICE_LOCAL_TTS_URL', 'http://127.0.0.1:8000/v1'),
+                'model' => env('VOICE_LOCAL_TTS_MODEL', 'tts-1'),
+                'voice' => env('VOICE_LOCAL_TTS_VOICE', 'alloy'),
+                'format' => env('VOICE_LOCAL_TTS_FORMAT', 'mp3'),
+                'timeout' => env('VOICE_LOCAL_TTS_TIMEOUT', 120),
+                'max_input_length' => env('VOICE_TTS_MAX_INPUT_LENGTH', 4096),
+                'retries' => env('VOICE_TTS_RETRIES', 2),
+                'retry_sleep_ms' => env('VOICE_TTS_RETRY_SLEEP_MS', 250),
+            ],
         ],
     ],
 
@@ -194,6 +300,28 @@ return [
         'throttle' => env('VOICE_ROUTES_THROTTLE', '30,1'),
 
         'max_upload_kb' => env('VOICE_ROUTES_MAX_UPLOAD_KB', 25600),
+    ],
+
+    /*
+    |--------------------------------------------------------------------
+    | Queued turns (opt-in)
+    |--------------------------------------------------------------------
+    |
+    | VoiceAgent::queueTurn() always works. 'enabled' only controls the
+    | HTTP API: with it on, POST /voice/sessions/{id}/turns accepts
+    | async=1 and answers 202 at once, and the caller polls
+    | GET /voice/sessions/{id}/queued-turns/{key}. Needs a running queue
+    | worker. Keep 'timeout' BELOW voice.turn_recovery.stale_after_seconds
+    | (280 < 300 by default) so a retry never takes over a job that is
+    | still running; raise both together for slow turns.
+    |
+    */
+    'queue' => [
+        'enabled' => env('VOICE_QUEUE_ENABLED', false),
+        'connection' => env('VOICE_QUEUE_CONNECTION'),
+        'queue' => env('VOICE_QUEUE_NAME'),
+        'tries' => env('VOICE_QUEUE_TRIES', 1),
+        'timeout' => env('VOICE_QUEUE_TIMEOUT', 280),
     ],
 
     /*

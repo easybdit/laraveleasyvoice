@@ -61,7 +61,7 @@ class VoiceHttpIdempotencyTest extends TestCase
         ]);
 
         $sessionId = $this->postJson('/voice/sessions', ['agent' => 'receptionist'])->json('id');
-        $audio = UploadedFile::fake()->create('speech.mp3', 10, 'audio/mpeg');
+        $audio = UploadedFile::fake()->createWithContent('speech.mp3', str_repeat("\0", 10 * 1024));
 
         $first = $this->withHeaders(['Idempotency-Key' => 'client-attempt-1'])
             ->post("/voice/sessions/{$sessionId}/turns", ['audio' => $audio]);
@@ -100,7 +100,7 @@ class VoiceHttpIdempotencyTest extends TestCase
             'idempotency_key' => 'client-attempt-1',
         ]);
 
-        $audio = UploadedFile::fake()->create('speech.mp3', 10, 'audio/mpeg');
+        $audio = UploadedFile::fake()->createWithContent('speech.mp3', str_repeat("\0", 10 * 1024));
 
         $response = $this->withHeaders(['Idempotency-Key' => 'client-attempt-1'])
             ->post("/voice/sessions/{$sessionId}/turns", ['audio' => $audio]);
@@ -135,7 +135,7 @@ class VoiceHttpIdempotencyTest extends TestCase
         ]);
         // Deliberately no assistant turn (sequence 2) yet.
 
-        $audio = UploadedFile::fake()->create('speech.mp3', 10, 'audio/mpeg');
+        $audio = UploadedFile::fake()->createWithContent('speech.mp3', str_repeat("\0", 10 * 1024));
 
         $response = $this->withHeaders(['Idempotency-Key' => 'client-attempt-1'])
             ->post("/voice/sessions/{$sessionId}/turns", ['audio' => $audio]);
@@ -164,7 +164,7 @@ class VoiceHttpIdempotencyTest extends TestCase
         ]);
 
         $sessionId = $this->postJson('/voice/sessions', ['agent' => 'receptionist'])->json('id');
-        $audio = UploadedFile::fake()->create('speech.mp3', 10, 'audio/mpeg');
+        $audio = UploadedFile::fake()->createWithContent('speech.mp3', str_repeat("\0", 10 * 1024));
 
         // Missing header entirely.
         $this->post("/voice/sessions/{$sessionId}/turns", ['audio' => $audio])->assertOk();
@@ -208,7 +208,7 @@ class VoiceHttpIdempotencyTest extends TestCase
         ]);
 
         $sessionId = $this->postJson('/voice/sessions', ['agent' => 'receptionist'])->json('id');
-        $audio = UploadedFile::fake()->create('speech.mp3', 10, 'audio/mpeg');
+        $audio = UploadedFile::fake()->createWithContent('speech.mp3', str_repeat("\0", 10 * 1024));
 
         // No Idempotency-Key header at all - two requests are two genuinely
         // separate turns, not deduped.
@@ -243,7 +243,7 @@ class VoiceHttpIdempotencyTest extends TestCase
         ]);
 
         $sessionId = $this->postJson('/voice/sessions', ['agent' => 'receptionist'])->json('id');
-        $audio = UploadedFile::fake()->create('speech.mp3', 10, 'audio/mpeg');
+        $audio = UploadedFile::fake()->createWithContent('speech.mp3', str_repeat("\0", 10 * 1024));
 
         $normal = $this->withHeaders(['Idempotency-Key' => 'normal-attempt'])
             ->post("/voice/sessions/{$sessionId}/turns", ['audio' => $audio]);

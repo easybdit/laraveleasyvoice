@@ -2,6 +2,7 @@
 
 namespace EasyAI\LaravelVoice\Http\Controllers;
 
+use EasyAI\LaravelVoice\Agent\VoiceAgent;
 use EasyAI\LaravelVoice\Exceptions\ConnectionException;
 use EasyAI\LaravelVoice\Exceptions\ProviderException;
 use EasyAI\LaravelVoice\Exceptions\VoiceException;
@@ -53,6 +54,10 @@ class VoiceTurnController extends Controller
         // entirely, behavior is unchanged from before this existed.
         $idempotencyKey = $request->header('Idempotency-Key');
 
+        if ($request->boolean('async')) {
+            return $this->queue($session, $audioFilePath, $idempotencyKey);
+        }
+
         try {
             $turn = Voice::agent($session->agent)->handleTurn($session, $audioFilePath, [
                 'idempotency_key' => $idempotencyKey,
@@ -71,7 +76,60 @@ class VoiceTurnController extends Controller
             @unlink($audioFilePath);
         }
 
+        return response()->json(self::turnPayload($session, $turn));
+    }
+
+    /**
+     * async=1: queue the turn and answer 202 at once. Only when
+     * voice.queue.enabled is on - otherwise a caller asking for async
+     * would silently get a slow synchronous turn, or none at all.
+     */
+    protected function queue(VoiceSession $session, string $audioFilePath, ?string $idempotencyKey): JsonResponse
+    {
+        try {
+            if (! config('voice.queue.enabled', false)) {
+                return response()->json(['error' => 'Queued voice turns are not enabled on this server.'], 422);
+            }
+
+            $key = Voice::agent($session->agent)->queueTurn($session, $audioFilePath, [
+                'idempotency_key' => $idempotencyKey,
+            ]);
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        } catch (VoiceException $e) {
+            return response()->json(['error' => $e->getMessage()], 409);
+        } finally {
+            @unlink($audioFilePath);
+        }
+
         return response()->json([
+            'status' => 'queued',
+            'idempotency_key' => $key,
+            'status_url' => route('voice.sessions.queued-turns.show', ['session' => $session->id, 'key' => $key]),
+        ], 202);
+    }
+
+    /**
+     * Where a queued turn is. "completed" carries the same fields as a
+     * synchronous turn response.
+     */
+    public function status(Request $request, VoiceSession $session, string $key): JsonResponse
+    {
+        $this->authorizeVoiceSession($request, $session);
+
+        $status = VoiceAgent::turnStatus($session, $key);
+
+        return match ($status['status']) {
+            'completed' => response()->json(['status' => 'completed'] + self::turnPayload($session, $status['turn'])),
+            'failed' => response()->json(['status' => 'failed', 'error' => 'The voice turn failed.']),
+            'unknown' => response()->json(['status' => 'unknown'], 404),
+            default => response()->json(['status' => $status['status']], 202),
+        };
+    }
+
+    public static function turnPayload(VoiceSession $session, VoiceTurn $turn): array
+    {
+        return [
             'id' => $turn->id,
             'transcript' => $turn->transcript,
             'audio_url' => $turn->audio_path
@@ -79,7 +137,7 @@ class VoiceTurnController extends Controller
                 : null,
             'tool_calls' => $turn->tool_calls,
             'latency_ms' => $turn->latency_ms,
-        ]);
+        ];
     }
 
     public function audio(Request $request, VoiceSession $session, VoiceTurn $turn): StreamedResponse

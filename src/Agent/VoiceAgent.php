@@ -10,6 +10,7 @@ use EasyAI\LaravelVoice\Events\ResponseChunkReceived;
 use EasyAI\LaravelVoice\Events\ResponseSynthesized;
 use EasyAI\LaravelVoice\Events\SessionEnded;
 use EasyAI\LaravelVoice\Events\SessionStarted;
+use EasyAI\LaravelVoice\Events\SpeechChunkSynthesized;
 use EasyAI\LaravelVoice\Events\SpeechTranscribed;
 use EasyAI\LaravelVoice\Events\ToolCallCompleted;
 use EasyAI\LaravelVoice\Events\ToolCallStarted;
@@ -22,7 +23,9 @@ use EasyAI\LaravelVoice\Exceptions\VoiceException;
 use EasyAI\LaravelVoice\Exceptions\VoiceLimitExceededException;
 use EasyAI\LaravelVoice\Models\VoiceSession;
 use EasyAI\LaravelVoice\Models\VoiceTurn;
+use EasyAI\LaravelVoice\Support\AudioResult;
 use EasyAI\LaravelVoice\Support\CurrentVoiceSession;
+use EasyAI\LaravelVoice\Support\SpeechChunker;
 use EasyAI\LaravelVoice\VoiceManager;
 use Illuminate\Support\Facades\DB;
 
@@ -48,8 +51,24 @@ class VoiceAgent
 
     protected bool $streaming = false;
 
+    protected ?string $language = null;
+
+    protected ?int $chunkChars = null;
+
     public function __construct(protected string $name, protected VoiceManager $voice)
     {
+    }
+
+    /** The STT provider name this agent uses (null = voice.stt.default). */
+    public function sttDriverName(): ?string
+    {
+        return $this->sttDriver;
+    }
+
+    /** The TTS provider name this agent uses (null = voice.tts.default). */
+    public function ttsDriverName(): ?string
+    {
+        return $this->ttsDriver;
     }
 
     public function stt(string $driver): static
@@ -122,6 +141,37 @@ class VoiceAgent
      * complete final text once the turn finishes, since none of the
      * shipped TTS providers support streaming audio output.
      */
+    /**
+     * The language this agent listens and speaks in (e.g. "bn", "en",
+     * "bn-BD"). Sent to STT as its language hint and to TTS as the
+     * speech language (used by providers that pick a voice by language,
+     * such as Azure and Google). Order, first one set wins: the per-call
+     * $options['stt'|'tts']['language'], the session's own `language`
+     * column, this value, then config('voice.language').
+     */
+    public function language(?string $language): static
+    {
+        $this->language = $language === '' ? null : $language;
+
+        return $this;
+    }
+
+    /**
+     * Opt-in: speak a long reply as several TTS requests of at most
+     * $maxChars characters each, cut on sentence ends ("." "!" "?" "।").
+     * Each piece fires SpeechChunkSynthesized as soon as it is ready, and
+     * the pieces are joined into the one stored audio file. Joining works
+     * for MP3, AAC, WAV, PCM and mu-law output; for any other format
+     * (Ogg/Opus, WebM) the reply is sent as one request, as before.
+     * Pass null to turn it off.
+     */
+    public function speakInChunks(?int $maxChars = 400): static
+    {
+        $this->chunkChars = $maxChars === null ? null : max(1, $maxChars);
+
+        return $this;
+    }
+
     public function streamResponses(bool $enabled = true): static
     {
         $this->streaming = $enabled;
@@ -280,7 +330,7 @@ class VoiceAgent
         }
 
         try {
-            $transcription = $this->voice->stt($this->sttDriver)->transcribe($audioFilePath, $options['stt'] ?? []);
+            $transcription = $this->voice->stt($this->sttDriver)->transcribe($audioFilePath, $this->sttOptions($session, $options));
         } catch (\Throwable $e) {
             if (! $this->guardedTurnUpdate($userTurn, ['status' => 'failed', 'error_message' => $e->getMessage()])) {
                 throw $this->ownershipLostException($userTurn);
@@ -479,7 +529,7 @@ class VoiceAgent
         }
 
         try {
-            $audio = $this->voice->tts($this->ttsDriver)->synthesize($assistantTurn->transcript, $options['tts'] ?? []);
+            $audio = $this->synthesizeReply($session, $assistantTurn, (string) $assistantTurn->transcript, $this->ttsOptions($session, $options));
             $path = $this->storeAudio($session, $assistantTurn, $audio);
 
             $ttsDurationMs = $audio->durationSeconds !== null
@@ -521,6 +571,205 @@ class VoiceAgent
      * maintaining a second conversation store. Runs before TTS so a
      * synthesis failure never prevents the exchange from being recorded.
      */
+    /**
+     * Queues a turn instead of running it now: the audio is copied to
+     * voice.storage.disk and a ProcessVoiceTurn job runs handleTurn() on
+     * a queue worker. Returns the turn's idempotency key - the handle for
+     * turnStatus(). Pass $options['idempotency_key'] to choose it (a
+     * client retry with the same key is then safe); otherwise one is
+     * made.
+     *
+     * Only $options['stt'] / $options['tts'] travel with the job; the
+     * agent itself is rebuilt from its registered factory in the worker.
+     */
+    public function queueTurn(VoiceSession $session, string $audioFilePath, array $options = []): string
+    {
+        if (! is_file($audioFilePath)) {
+            throw new \InvalidArgumentException("Audio file not found: {$audioFilePath}");
+        }
+
+        $session->refresh();
+
+        if ($session->status !== 'active') {
+            throw new VoiceException("Voice session #{$session->id} is not active.");
+        }
+
+        $key = $options['idempotency_key'] ?? null;
+        $key = is_string($key) && $key !== '' ? $key : (string) \Illuminate\Support\Str::uuid();
+
+        $extension = strtolower(pathinfo($audioFilePath, PATHINFO_EXTENSION)) ?: 'webm';
+        $stored = "voice/{$session->id}/incoming/".sha1($key).".{$extension}";
+
+        $disk = \Illuminate\Support\Facades\Storage::disk(config('voice.storage.disk', 'local'));
+
+        // A retry of a key that is already queued or done must not queue
+        // a second job.
+        if ($disk->exists($stored) || VoiceTurn::query()->where('voice_session_id', $session->id)->where('idempotency_key', $key)->exists()) {
+            return $key;
+        }
+
+        $disk->put($stored, (string) file_get_contents($audioFilePath));
+
+        $job = new \EasyAI\LaravelVoice\Jobs\ProcessVoiceTurn(
+            (int) $session->id,
+            $stored,
+            $key,
+            array_intersect_key($options, ['stt' => true, 'tts' => true]),
+        );
+
+        if ($connection = config('voice.queue.connection')) {
+            $job->onConnection($connection);
+        }
+
+        if ($queue = config('voice.queue.queue')) {
+            $job->onQueue($queue);
+        }
+
+        dispatch($job);
+
+        return $key;
+    }
+
+    /**
+     * Where a queued (or any keyed) turn is:
+     *   queued     - waiting for a worker
+     *   processing - a worker is on it
+     *   completed  - 'turn' is the assistant turn (audio_path may be null
+     *                if only TTS failed, same as handleTurn())
+     *   failed     - 'error' says why
+     *   unknown    - no turn and no queued audio for this key
+     *
+     * @return array{status: string, turn?: VoiceTurn, error?: string}
+     */
+    public static function turnStatus(VoiceSession $session, string $idempotencyKey): array
+    {
+        $userTurn = VoiceTurn::query()
+            ->where('voice_session_id', $session->id)
+            ->where('idempotency_key', $idempotencyKey)
+            ->first();
+
+        if ($userTurn === null) {
+            $disk = \Illuminate\Support\Facades\Storage::disk(config('voice.storage.disk', 'local'));
+            $queued = collect($disk->files("voice/{$session->id}/incoming"))
+                ->contains(fn ($file) => str_starts_with(basename($file), sha1($idempotencyKey).'.'));
+
+            return ['status' => $queued ? 'queued' : 'unknown'];
+        }
+
+        if ($userTurn->status === 'failed') {
+            return ['status' => 'failed', 'error' => (string) ($userTurn->error_message ?: 'Speech-to-text failed.')];
+        }
+
+        if ($userTurn->status !== 'completed') {
+            return ['status' => 'processing'];
+        }
+
+        $assistantTurn = VoiceTurn::query()
+            ->where('voice_session_id', $session->id)
+            ->where('sequence', $userTurn->sequence + 1)
+            ->first();
+
+        return match ($assistantTurn?->status) {
+            'completed' => ['status' => 'completed', 'turn' => $assistantTurn],
+            'failed' => ['status' => 'failed', 'error' => (string) ($assistantTurn->error_message ?: 'The reply failed.')],
+            default => ['status' => 'processing'],
+        };
+    }
+
+    /**
+     * One TTS request for the whole reply, or - with speakInChunks() on
+     * and a reply longer than the limit - one request per piece, joined.
+     */
+    protected function synthesizeReply(VoiceSession $session, VoiceTurn $turn, string $text, array $ttsOptions): AudioResult
+    {
+        $tts = $this->voice->tts($this->ttsDriver);
+
+        if ($this->chunkChars === null) {
+            return $tts->synthesize($text, $ttsOptions);
+        }
+
+        $pieces = SpeechChunker::split($text, $this->chunkChars);
+        $total = count($pieces);
+
+        if ($total <= 1) {
+            $audio = $tts->synthesize($text, $ttsOptions);
+            event(new SpeechChunkSynthesized($session, $turn, 0, 1, trim($text), $audio));
+
+            return $audio;
+        }
+
+        $results = [];
+
+        foreach ($pieces as $index => $piece) {
+            $audio = $tts->synthesize($piece, $ttsOptions);
+
+            if ($index === 0 && ! SpeechChunker::canJoin($audio->mimeType)) {
+                // This output format cannot be joined; speak the whole
+                // reply in one request instead (the pre-chunking path).
+                $whole = $tts->synthesize($text, $ttsOptions);
+                event(new SpeechChunkSynthesized($session, $turn, 0, 1, trim($text), $whole));
+
+                return $whole;
+            }
+
+            if (! $this->stillOwnsTurn($turn)) {
+                throw $this->ownershipLostException($turn);
+            }
+
+            event(new SpeechChunkSynthesized($session, $turn, $index, $total, $piece, $audio));
+            $results[] = $audio;
+        }
+
+        return SpeechChunker::join($results);
+    }
+
+    /**
+     * STT options for one turn: the caller's own $options['stt'] first,
+     * then the language fallbacks described on language().
+     */
+    protected function sttOptions(VoiceSession $session, array $options): array
+    {
+        $stt = $options['stt'] ?? [];
+
+        $language = $this->resolveLanguage($session);
+        if ($language !== null && ! array_key_exists('language', $stt)) {
+            $stt['language'] = $language;
+        }
+
+        return $stt;
+    }
+
+    /**
+     * TTS options for one turn: the caller's own $options['tts'] first,
+     * then the session's `voice` column and the language fallbacks.
+     */
+    protected function ttsOptions(VoiceSession $session, array $options): array
+    {
+        $tts = $options['tts'] ?? [];
+
+        if ($session->voice !== null && $session->voice !== '' && ! array_key_exists('voice', $tts)) {
+            $tts['voice'] = $session->voice;
+        }
+
+        $language = $this->resolveLanguage($session);
+        if ($language !== null && ! array_key_exists('language', $tts)) {
+            $tts['language'] = $language;
+        }
+
+        return $tts;
+    }
+
+    protected function resolveLanguage(VoiceSession $session): ?string
+    {
+        foreach ([$session->language, $this->language, config('voice.language')] as $candidate) {
+            if (is_string($candidate) && $candidate !== '') {
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+
     protected function mirrorIntoChatHistory(VoiceSession $session, VoiceTurn $userTurn, VoiceTurn $assistantTurn): void
     {
         if ($session->chat_session_id === null) {
@@ -927,10 +1176,32 @@ class VoiceAgent
             ->all();
     }
 
-    protected function storeAudio(VoiceSession $session, VoiceTurn $turn, \EasyAI\LaravelVoice\Support\AudioResult $audio): string
+    /**
+     * File extension for a synthesized audio mime type, so the playback
+     * route serves the right Content-Type. Anything unknown keeps the
+     * old ".audio" name.
+     */
+    public static function extensionForMime(string $mimeType): string
+    {
+        $mime = strtolower(trim(explode(';', $mimeType)[0]));
+
+        return match ($mime) {
+            'audio/mpeg', 'audio/mp3' => 'mp3',
+            'audio/wav', 'audio/wave', 'audio/x-wav' => 'wav',
+            'audio/ogg', 'audio/opus' => 'ogg',
+            'audio/aac' => 'aac',
+            'audio/flac' => 'flac',
+            'audio/webm' => 'webm',
+            'audio/pcm', 'audio/l16' => 'pcm',
+            'audio/basic' => 'ulaw',
+            default => 'audio',
+        };
+    }
+
+    protected function storeAudio(VoiceSession $session, VoiceTurn $turn, AudioResult $audio): string
     {
         $disk = config('voice.storage.disk', 'local');
-        $extension = str_contains($audio->mimeType, 'mpeg') ? 'mp3' : 'audio';
+        $extension = self::extensionForMime($audio->mimeType);
         $path = "voice/{$session->id}/{$turn->id}.{$extension}";
 
         \Illuminate\Support\Facades\Storage::disk($disk)->put($path, $audio->binary);

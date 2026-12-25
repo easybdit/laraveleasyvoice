@@ -88,7 +88,7 @@ class VoiceHttpToolsTest extends TestCase
 
         $sessionId = $this->postJson('/voice/sessions', ['agent' => 'school-attendance-http'])->json('id');
 
-        $audio = UploadedFile::fake()->create('speech.mp3', 10, 'audio/mpeg');
+        $audio = UploadedFile::fake()->createWithContent('speech.mp3', str_repeat("\0", 10 * 1024));
 
         $response = $this->post("/voice/sessions/{$sessionId}/turns", ['audio' => $audio]);
 
@@ -160,7 +160,7 @@ class VoiceHttpToolsTest extends TestCase
 
         $sessionId = $this->postJson('/voice/sessions', ['agent' => 'school-delete-http'])->json('id');
 
-        $audio = UploadedFile::fake()->create('speech.mp3', 10, 'audio/mpeg');
+        $audio = UploadedFile::fake()->createWithContent('speech.mp3', str_repeat("\0", 10 * 1024));
 
         $response = $this->post("/voice/sessions/{$sessionId}/turns", ['audio' => $audio]);
 
@@ -229,7 +229,7 @@ class VoiceHttpToolsTest extends TestCase
 
         $sessionId = $this->postJson('/voice/sessions', ['agent' => 'school-weather-http'])->json('id');
 
-        $audio = UploadedFile::fake()->create('speech.mp3', 10, 'audio/mpeg');
+        $audio = UploadedFile::fake()->createWithContent('speech.mp3', str_repeat("\0", 10 * 1024));
 
         $response = $this->post("/voice/sessions/{$sessionId}/turns", ['audio' => $audio]);
 
