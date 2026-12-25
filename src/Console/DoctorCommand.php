@@ -51,6 +51,7 @@ class DoctorCommand extends Command
         $this->checkStorage();
         $this->checkRoutes();
         $this->checkQueue();
+        $this->checkTelephony();
         $this->checkProviders();
 
         $this->line('');
@@ -173,6 +174,34 @@ class DoctorCommand extends Command
 
         if ($stale < $timeout) {
             $this->caution("voice.turn_recovery.stale_after_seconds ({$stale}) is below the job timeout ({$timeout})", 'A retry could take over a turn that is still running. Set VOICE_TURN_STALE_AFTER_SECONDS above the job timeout.');
+        }
+    }
+
+    private function checkTelephony(): void
+    {
+        if (! config('voice.telephony.enabled', false)) {
+            return;
+        }
+
+        $this->section('Phone calls (PBX)');
+
+        $token = (string) config('voice.telephony.token', '');
+
+        if ($token === '') {
+            $this->problem('VOICE_TELEPHONY_TOKEN is empty - every PBX request is refused', 'Set a long random token, and the same value in the PBX\'s voice-agent.conf.');
+        } elseif (strlen($token) < 24) {
+            $this->caution('VOICE_TELEPHONY_TOKEN is short ('.strlen($token).' characters)', 'Use at least 32 random characters.');
+        } else {
+            $this->good('PBX token set');
+        }
+
+        trim((string) config('voice.telephony.allowed_ips', '')) !== ''
+            ? $this->good('PBX IP allow-list: '.config('voice.telephony.allowed_ips'))
+            : $this->caution('No PBX IP allow-list - anyone with the token can place turns', 'Set VOICE_TELEPHONY_ALLOWED_IPS to your PBX address.');
+
+        $agent = config('voice.telephony.agent');
+        if (is_string($agent) && $agent !== '' && ! in_array($agent, Voice::registeredAgents(), true)) {
+            $this->problem("VOICE_TELEPHONY_AGENT [{$agent}] is not a registered agent", 'Register it with Voice::registerAgent() in a service provider.');
         }
     }
 

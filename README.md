@@ -17,7 +17,7 @@
 
 ---
 
-**Laravel Easy Voice** (`easybdit/laraveleasyvoice`) lets a Laravel app talk and listen. A caller speaks; the package turns the speech into text, lets an AI agent answer (and call your own PHP functions as tools, behind Laravel Gates), turns the answer back into speech and stores every turn. It works with **OpenAI, Deepgram, ElevenLabs, Azure, Google, Groq** or **your own speech server**, speaks **Bangla** (Bangladeshi bn-BD voices through Azure), and comes with an HTTP API, a queue mode, a browser widget and realtime tokens. The AI part (OpenAI, Anthropic Claude, Gemini, Groq, DeepSeek, Together, Ollama, ...) comes from [Laravel Easy AI](https://github.com/easybdit/laraveleasyai).
+**Laravel Easy Voice** (`easybdit/laraveleasyvoice`) lets a Laravel app talk and listen. A caller speaks; the package turns the speech into text, lets an AI agent answer (and call your own PHP functions as tools, behind Laravel Gates), turns the answer back into speech and stores every turn. It works with **OpenAI, Deepgram, ElevenLabs, Azure, Google, Groq** or **your own speech server**, speaks **Bangla** (Bangladeshi bn-BD voices through Azure), and comes with an HTTP API, a queue mode, a browser widget, realtime tokens and **phone calls through your own Asterisk PBX**. The AI part (OpenAI, Anthropic Claude, Gemini, Groq, DeepSeek, Together, Ollama, ...) comes from [Laravel Easy AI](https://github.com/easybdit/laraveleasyai).
 
 ## How it works
 
@@ -30,7 +30,7 @@
 
 ## Contents
 
-[Install](#install) · [Quick start](#quick-start) · [Providers](#providers) · [Bangla](#bangla-voice-agent) · [Agent options](#agent-options) · [HTTP API](#http-api-opt-in) · [Queued turns](#queued-turns-opt-in) · [Long replies](#long-replies-spoken-in-pieces-opt-in) · [Browser widget](#browser-widget) · [Realtime](#realtime-voice) · [Cookbook](#cookbook) · [Events](#events) · [Usage and cost](#usage-and-cost) · [Doctor](#setup-check-voicedoctor) · [Security](#security--trust) · [Testing](#testing) · [FAQ](#faq)
+[Install](#install) · [Quick start](#quick-start) · [Providers](#providers) · [Bangla](#bangla-voice-agent) · [Agent options](#agent-options) · [HTTP API](#http-api-opt-in) · [Queued turns](#queued-turns-opt-in) · [Long replies](#long-replies-spoken-in-pieces-opt-in) · [Browser widget](#browser-widget) · [Realtime](#realtime-voice) · [Phone calls](#phone-calls-through-your-own-pbx-opt-in) · [Cookbook](#cookbook) · [Events](#events) · [Usage and cost](#usage-and-cost) · [Doctor](#setup-check-voicedoctor) · [Security](#security--trust) · [Testing](#testing) · [FAQ](#faq)
 
 ## Install
 
@@ -527,6 +527,74 @@ Token minting (`POST /v1/realtime/client_secrets`) and the actual WebRTC connect
 
 </details>
 
+## Phone calls through your own PBX (opt-in)
+
+Put the agent on a phone line with your own **Asterisk** (FreeSWITCH can call the same HTTP API). The caller dials a normal local number from your IPTSP or SIP trunk; Asterisk records each sentence (it stops when the caller goes quiet), the package answers, and Asterisk plays the reply. No foreign number, no per-minute platform fee beyond your trunk.
+
+```
+caller ──SIP──> Asterisk ──AGI──> voice-agent.agi ──HTTPS + token──> Laravel /voice/telephony/*
+                                     (record, convert, play)            (STT → agent + tools → TTS)
+```
+
+**1. Laravel** (`.env`):
+
+```env
+VOICE_TELEPHONY_ENABLED=true
+VOICE_TELEPHONY_TOKEN=a-long-random-secret      # the PBX's password; with none set, every request is refused
+VOICE_TELEPHONY_ALLOWED_IPS=203.0.113.10        # optional: your PBX's address
+VOICE_TELEPHONY_AGENT=helpdesk
+VOICE_TELEPHONY_LANGUAGE=bn
+VOICE_TELEPHONY_GREETING="আসসালামু আলাইকুম। এই কলটি একটি স্বয়ংক্রিয় সহকারী গ্রহণ করছে।"
+VOICE_TELEPHONY_TRANSFER_TO=PJSIP/support       # optional: where "talk to a person" goes
+```
+
+```php
+use EasyAI\LaravelVoice\Agent\Tools\EndCallTool;
+use EasyAI\LaravelVoice\Agent\Tools\TransferToHumanTool;
+
+// A phone caller is a guest: gate abilities must accept a null user.
+Gate::define('voice-end-call', fn (?User $user) => true);
+Gate::define('voice-transfer-call', fn (?User $user) => true);
+
+Voice::registerAgent('helpdesk', function ($agent) {
+    $agent->stt('groq')->tts('azure')->llm('openai')->language('bn')
+        ->systemPrompt('তুমি ফোনে গ্রাহকের সাহায্যকারী। ছোট উত্তর দাও। কাজ শেষ হলে বিদায় বলে end_call ডাকো। গ্রাহক মানুষ চাইলে transfer_to_human ডাকো।')
+        ->tools([EndCallTool::make(), TransferToHumanTool::make(), /* your own AuthorizedTools */]);
+});
+```
+
+**2. Asterisk** - copy the two files (`php artisan vendor:publish --tag=voice-asterisk` puts them in `asterisk/`):
+
+```bash
+cp asterisk/voice-agent.agi /var/lib/asterisk/agi-bin/ && chmod +x /var/lib/asterisk/agi-bin/voice-agent.agi
+cp asterisk/extensions_voice.conf /etc/asterisk/     # then: #include extensions_voice.conf in extensions.conf
+apt install ffmpeg                                   # converts reply audio to 8 kHz for the phone
+```
+
+```ini
+; /etc/asterisk/voice-agent.conf  (chmod 600 - it holds the token)
+[voice-agent]
+base_url = https://app.example.com/voice/telephony
+token = a-long-random-secret
+```
+
+Send your DID to it: `exten => 09612000000,1,Goto(voice-agent,s,1)`. The script needs only Python 3 (standard library) and ffmpeg or sox.
+
+**What happens on a call:** the greeting plays; each caller sentence is recorded until 2 s of quiet (`silence_seconds`), checked for real sound first (a silent recording is never sent to the paid STT API; two silent turns in a row play a goodbye and hang up), posted with an `Idempotency-Key`, and the reply is played. `end_call` makes the next response say `hangup: true`; `transfer_to_human` returns `transfer_to` and the dialplan dials it. When the caller hangs up, the session is ended. A 5xx answer is retried once with the same key.
+
+**Who is calling:** a phone session has no Laravel user. The caller's number is kept in `$session->metadata['caller']` (set `VOICE_TELEPHONY_STORE_CALLER=false` to leave it out), so your tools can look the customer up - `CurrentVoiceSession::get()->metadata['caller']`. The session's `guest_token` is an HMAC of the number, so the memory tools recognize the caller on the next call.
+
+**Endpoints** (all need `Authorization: Bearer <VOICE_TELEPHONY_TOKEN>`; they reach only `phone` sessions, never a web user's):
+
+```
+POST /voice/telephony/calls                       {"caller": "+8801711000000", "call_id": "..."}  -> 201 {"session_id", "greeting_audio_url"}
+POST /voice/telephony/calls/{id}/turns            multipart audio=<wav>                         -> {"caller_said", "transcript", "audio_url", "hangup", "transfer_to"}
+GET  /voice/telephony/calls/{id}/audio/{turn|greeting}                                          -> the audio
+POST /voice/telephony/calls/{id}/end                                                            -> {"status": "ended"}
+```
+
+Tested against a real Asterisk 22 (calls placed through Local channels with a scripted caller): a full two-turn Bangla call ending with `end_call`, a caller hanging up mid-call, a transfer to a human extension, and a silent caller. Not yet tested with a real SIP trunk and handset. **Telling callers that an automated system handles the call (and that it is recorded, if you keep audio) is your duty** - put it in the greeting.
+
 ## Cookbook
 
 Real, runnable patterns. Everything here is composition of what is documented above - Laravel Easy Voice orchestrates, Laravel Easy AI thinks. Complete drop-in pages are in **[examples/](examples/)** (turn-based widget, OpenAI realtime, Deepgram realtime).
@@ -714,7 +782,7 @@ If you find a security issue, please report it privately (see [SECURITY.md](SECU
 
 ## Not implemented yet
 
-**Telephony / SIP** (Twilio, Asterisk, FreeSWITCH) is not built. It also carries call-recording consent duties that belong to your application. **Streaming TTS while the LLM is still writing** is not built - `speakInChunks()` starts after the reply is complete. **A PHP-mediated realtime connection** (`Contracts\RealtimeVoiceProvider`/`RealtimeConnection`) remains design-stage only, since the browser-direct clients make it unnecessary for OpenAI and Deepgram. **Barge-in guarantees** depend on each realtime provider's own server side. Azure **speech-to-text** is not offered: its short-audio REST API takes only WAV/Ogg up to 60 s, which a browser's WebM recording does not fit.
+**Hosted telephony** (Twilio and the like) is not built - your own Asterisk is ([Phone calls](#phone-calls-through-your-own-pbx-opt-in)); FreeSWITCH needs its own script for the same HTTP API. **Streaming TTS while the LLM is still writing** is not built - `speakInChunks()` starts after the reply is complete. **A PHP-mediated realtime connection** (`Contracts\RealtimeVoiceProvider`/`RealtimeConnection`) remains design-stage only, since the browser-direct clients make it unnecessary for OpenAI and Deepgram. **Barge-in guarantees** depend on each realtime provider's own server side. Azure **speech-to-text** is not offered: its short-audio REST API takes only WAV/Ogg up to 60 s, which a browser's WebM recording does not fit.
 
 ## Testing
 
@@ -722,9 +790,10 @@ If you find a security issue, please report it privately (see [SECURITY.md](SECU
 composer install
 vendor/bin/phpunit
 node --test tests/js/*.test.js     # the browser widget
+python3 -m unittest discover -s tests/agi   # the Asterisk AGI script
 ```
 
-Tests use `Http::fake()` against the real provider URL patterns - no live API calls are made. CI runs PHP 8.1-8.4 on Laravel 10-13, a MySQL 8 leg and the widget tests.
+Tests use `Http::fake()` against the real provider URL patterns - no live API calls are made. CI runs PHP 8.1-8.4 on Laravel 10-13, a MySQL 8 leg, the widget tests and the AGI script tests.
 
 **Optional: live Deepgram STT integration test.** `tests/Feature/DeepgramSttIntegrationTest.php` calls the real Deepgram API with a small bundled audio fixture (`tests/Fixtures/sample-tone.wav`) to confirm the full audio → Deepgram → transcript round trip. It's skipped automatically (no failure, no key required) unless a real key is present:
 
@@ -750,7 +819,7 @@ Never commit a real key — pass it as an inline env var, as above, or in an unc
 
 **Does it need a queue?** No. Turns run in the request by default; the queue is opt-in.
 
-**Is it a phone system?** Not yet - see [Not implemented yet](#not-implemented-yet).
+**Can it answer phone calls?** Yes, through your own Asterisk PBX and a local number - see [Phone calls](#phone-calls-through-your-own-pbx-opt-in).
 
 **Which versions?** PHP 8.1+, Laravel 10-13.
 

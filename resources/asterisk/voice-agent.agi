@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""
+Laravel Easy Voice - Asterisk AGI script.
+
+Runs one phone call through a Laravel Easy Voice agent:
+
+    answer -> (greeting) -> loop: record caller -> POST audio -> play reply
+    -> hang up / transfer when the agent says so -> end the session.
+
+Python 3.8+ standard library only. Needs ffmpeg (or sox) on the PBX to turn
+the reply audio into 8 kHz mono WAV; a reply that already is one is played
+as it is.
+
+Settings come from an ini file, section [voice-agent]: voice-agent.conf in
+Asterisk's config directory (AST_CONFIG_DIR, normally /etc/asterisk), or the
+path in the VOICE_AGI_CONFIG environment variable:
+
+    base_url = https://app.example.com/voice/telephony   (required)
+    token    = the same value as VOICE_TELEPHONY_TOKEN   (required)
+    agent    = helpdesk           ; optional, else VOICE_TELEPHONY_AGENT
+    language = bn                 ; optional
+    max_turns = 20
+    silence_seconds = 2           ; caller quiet this long = turn over
+    max_record_seconds = 30
+    silent_turns_before_hangup = 2
+    http_timeout = 60
+    verify_tls = yes
+    work_dir = /tmp/voice-agi
+    goodbye_sound = vm-goodbye    ; Asterisk sound played before hanging up on silence
+    error_sound = an-error-has-occured
+    converter = ffmpeg            ; ffmpeg | sox
+
+AGI arguments override the file: AGI(voice-agent.agi,agent=helpdesk,language=bn)
+
+Dialplan: see extensions_voice.conf next to this file. When the agent hands
+the caller to a person, the channel variable VOICE_TRANSFER is set to the
+destination and the script returns; the dialplan dials it.
+"""
+
+import array
+import configparser
+import json
+import os
+import shutil
+import signal
+import ssl
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+import wave
+
+DEFAULTS = {
+    "base_url": "",
+    "token": "",
+    "agent": "",
+    "language": "",
+    "max_turns": "20",
+    "silence_seconds": "2",
+    "max_record_seconds": "30",
+    "silent_turns_before_hangup": "2",
+    "http_timeout": "60",
+    "verify_tls": "yes",
+    "work_dir": "/tmp/voice-agi",
+    "goodbye_sound": "vm-goodbye",
+    "error_sound": "an-error-has-occured",
+    "converter": "ffmpeg",
+}
+
+
+class Hangup(Exception):
+    """The caller hung up (or the channel is gone)."""
+
+
+class Agi:
+    def __init__(self, stdin=sys.stdin, stdout=sys.stdout):
+        self.stdin = stdin
+        self.stdout = stdout
+        self.env = {}
+        while True:
+            line = self.stdin.readline()
+            if not line or line.strip() == "":
+                break
+            if ":" in line:
+                key, value = line.split(":", 1)
+                self.env[key.strip()] = value.strip()
+
+    def command(self, *parts):
+        try:
+            self.stdout.write(" ".join(str(p) for p in parts) + "\n")
+            self.stdout.flush()
+            line = self.stdin.readline()
+        except (BrokenPipeError, OSError):  # Asterisk closed the pipe
+            raise Hangup()
+        while line.strip() == "HANGUP":  # AGISIGHUP notice, the reply follows
+            line = self.stdin.readline()
+        if not line:
+            raise Hangup()
+        line = line.strip()
+        if line.startswith("511") or "result=-1" in line:
+            raise Hangup()
+        if not line.startswith("200"):
+            raise RuntimeError("AGI error: " + line)
+        return line
+
+    def verbose(self, message):
+        try:
+            self.command("VERBOSE", '"' + message.replace('"', "'") + '"', 1)
+        except (Hangup, RuntimeError):
+            pass
+
+    def play(self, path_without_extension):
+        self.command("STREAM FILE", path_without_extension, '""')
+
+    def record(self, path_without_extension, max_ms, silence_s):
+        self.command("RECORD FILE", path_without_extension, "wav", '"#"', max_ms, 0, "s=%d" % silence_s)
+
+
+def load_settings(argv):
+    parser = configparser.ConfigParser()
+    # Asterisk tells its AGI scripts where its config lives (AST_CONFIG_DIR).
+    default = os.path.join(os.environ.get("AST_CONFIG_DIR", "/etc/asterisk"), "voice-agent.conf")
+    parser.read(os.environ.get("VOICE_AGI_CONFIG", default))
+    settings = dict(DEFAULTS)
+    if parser.has_section("voice-agent"):
+        settings.update({k: v for k, v in parser.items("voice-agent")})
+    for arg in argv:
+        if "=" in arg:
+            key, value = arg.split("=", 1)
+            if key.strip() in DEFAULTS:
+                settings[key.strip()] = value.strip()
+    return settings
+
+
+class Api:
+    def __init__(self, settings):
+        self.base = settings["base_url"].rstrip("/")
+        self.token = settings["token"]
+        self.timeout = float(settings["http_timeout"])
+        self.context = None
+        if self.base.startswith("https") and settings["verify_tls"].lower() in ("no", "false", "0"):
+            self.context = ssl._create_unverified_context()
+
+    def _open(self, request):
+        request.add_header("Authorization", "Bearer " + self.token)
+        request.add_header("Accept", "application/json")
+        return urllib.request.urlopen(request, timeout=self.timeout, context=self.context)
+
+    def post_json(self, path, payload):
+        request = urllib.request.Request(self.base + path, data=json.dumps(payload).encode(), method="POST")
+        request.add_header("Content-Type", "application/json")
+        return self._read_json(request)
+
+    def post_audio(self, path, audio_path, idempotency_key):
+        boundary = "----voiceagi" + uuid.uuid4().hex
+        with open(audio_path, "rb") as handle:
+            audio = handle.read()
+        body = (
+            ("--%s\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"turn.wav\"\r\n"
+             "Content-Type: audio/wav\r\n\r\n" % boundary).encode()
+            + audio
+            + ("\r\n--%s--\r\n" % boundary).encode()
+        )
+        request = urllib.request.Request(self.base + path, data=body, method="POST")
+        request.add_header("Content-Type", "multipart/form-data; boundary=" + boundary)
+        request.add_header("Idempotency-Key", idempotency_key)
+        return self._read_json(request)
+
+    def _read_json(self, request):
+        try:
+            with self._open(request) as response:
+                return response.status, json.loads(response.read() or b"{}")
+        except urllib.error.HTTPError as error:
+            try:
+                return error.code, json.loads(error.read() or b"{}")
+            except ValueError:
+                return error.code, {}
+
+    def download(self, url, target):
+        # The audio URL is the app's own route; never follow it elsewhere
+        # with the token.
+        if not url.startswith(self.base):
+            raise RuntimeError("refusing to send the token to " + url)
+        with self._open(urllib.request.Request(url)) as response, open(target, "wb") as out:
+            shutil.copyfileobj(response, out)
+            return response.headers.get("Content-Type", "")
+
+
+def is_phone_wav(path):
+    try:
+        with wave.open(path, "rb") as w:
+            return w.getframerate() == 8000 and w.getnchannels() == 1 and w.getsampwidth() == 2
+    except (wave.Error, EOFError, OSError):
+        return False
+
+
+def to_phone_wav(source, target, converter):
+    """Any audio -> 8 kHz mono 16-bit WAV, which Asterisk plays natively."""
+    if is_phone_wav(source):
+        shutil.copyfile(source, target)
+        return
+    if converter == "sox":
+        command = ["sox", source, "-r", "8000", "-c", "1", "-b", "16", target]
+    else:
+        command = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", source,
+                   "-ar", "8000", "-ac", "1", "-acodec", "pcm_s16le", target]
+    subprocess.run(command, check=True, timeout=60)
+
+
+def has_speech(path, threshold=600, min_speech_ms=200):
+    """True when the recording holds at least min_speech_ms of sound above
+    the threshold (16-bit RMS per 20 ms frame) - a silent turn is never
+    sent to the paid speech-to-text API."""
+    try:
+        with wave.open(path, "rb") as w:
+            if w.getsampwidth() != 2:
+                return os.path.getsize(path) > 4000
+            rate = w.getframerate()
+            channels = w.getnchannels()
+            samples = array.array("h", w.readframes(w.getnframes()))
+    except (wave.Error, EOFError, OSError):
+        return False
+    if sys.byteorder == "big":
+        samples.byteswap()
+    frame = max(1, int(rate * channels * 0.02))
+    loud_frames = 0
+    for start in range(0, len(samples) - frame + 1, frame):
+        chunk = samples[start:start + frame]
+        rms = (sum(s * s for s in chunk) / len(chunk)) ** 0.5
+        if rms >= threshold:
+            loud_frames += 1
+    return loud_frames * 20 >= min_speech_ms
+
+
+def play_url(agi, api, url, work, name, converter):
+    raw = os.path.join(work, name + ".download")
+    wav = os.path.join(work, name + ".wav")
+    api.download(url, raw)
+    to_phone_wav(raw, wav, converter)
+    agi.play(os.path.join(work, name))
+
+
+def run(agi, settings):
+    if not settings["base_url"] or not settings["token"]:
+        agi.verbose("voice-agent: base_url and token must be set")
+        return 1
+
+    api = Api(settings)
+    call_id = agi.env.get("agi_uniqueid", uuid.uuid4().hex)
+    work = os.path.join(settings["work_dir"], call_id.replace("/", "_"))
+    os.makedirs(work, exist_ok=True)
+    converter = settings["converter"]
+    session_id = None
+
+    try:
+        agi.command("ANSWER")
+
+        status, call = api.post_json("/calls", {
+            k: v for k, v in {
+                "caller": agi.env.get("agi_callerid", ""),
+                "call_id": call_id,
+                "agent": settings["agent"],
+                "language": settings["language"],
+            }.items() if v and v != "unknown"
+        })
+        if status != 201 or "session_id" not in call:
+            agi.verbose("voice-agent: could not start the call (HTTP %s) %s" % (status, call.get("error", "")))
+            agi.play(settings["error_sound"])
+            return 1
+
+        session_id = call["session_id"]
+        if call.get("greeting_audio_url"):
+            play_url(agi, api, call["greeting_audio_url"], work, "greeting", converter)
+
+        silent_turns = 0
+        for number in range(1, int(settings["max_turns"]) + 1):
+            recording = os.path.join(work, "caller-%d" % number)
+            agi.record(recording, int(settings["max_record_seconds"]) * 1000, int(settings["silence_seconds"]))
+
+            if not has_speech(recording + ".wav"):
+                silent_turns += 1
+                if silent_turns >= int(settings["silent_turns_before_hangup"]):
+                    agi.play(settings["goodbye_sound"])
+                    break
+                continue
+            silent_turns = 0
+
+            key = "%s-%d" % (call_id, number)
+            status, reply = api.post_audio("/calls/%s/turns" % session_id, recording + ".wav", key)
+            if status in (502, 503, 504) or status >= 500:
+                # One retry with the same Idempotency-Key: never billed twice.
+                time.sleep(1)
+                status, reply = api.post_audio("/calls/%s/turns" % session_id, recording + ".wav", key)
+
+            if status == 422 and not reply.get("hangup"):
+                continue  # nothing usable was heard
+            if status != 200:
+                agi.verbose("voice-agent: turn failed (HTTP %s) %s" % (status, reply.get("error", "")))
+                agi.play(settings["error_sound"])
+                break
+
+            agi.verbose("voice-agent: caller said: %s" % (reply.get("caller_said") or "")[:200])
+            if reply.get("audio_url"):
+                play_url(agi, api, reply["audio_url"], work, "reply-%d" % number, converter)
+
+            if reply.get("transfer_to"):
+                agi.command("SET VARIABLE", "VOICE_TRANSFER", '"%s"' % reply["transfer_to"])
+                break
+            if reply.get("hangup"):
+                break
+        return 0
+    except Hangup:
+        return 0
+    finally:
+        if session_id is not None:
+            try:
+                api.post_json("/calls/%s/end" % session_id, {})
+            except Exception:  # the session also ends by its own limits
+                pass
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def main():
+    # Asterisk sends SIGHUP when the caller hangs up. Python's default would
+    # kill the script on the spot and skip ending the session; the hangup
+    # is seen instead through the next command's -1 / 511 result.
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    agi = Agi()
+    try:
+        settings = load_settings(sys.argv[1:])
+        return run(agi, settings)
+    except Exception as error:  # never leave the caller in dead air
+        agi.verbose("voice-agent: %s" % error)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
