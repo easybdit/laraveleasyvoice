@@ -72,7 +72,7 @@ class CallNotesAndVoicemailTest extends TestCase
         $this->assertSame('negative', $notes['sentiment']);
         $this->assertTrue($notes['follow_up']);
         $this->assertSame(['Technician: visit by 4 pm', 'Billing: check dues'], $notes['action_items']);
-        $this->assertSame($notes, $session->fresh()->metadata['call_notes']);
+        $this->assertEquals($notes, $session->fresh()->metadata['call_notes']);   // MySQL JSON may reorder keys
         Event::assertDispatched(CallNotesReady::class, fn ($e) => $e->session->is($session));
 
         $body = Http::recorded()[0][0]->data();
