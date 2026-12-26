@@ -86,6 +86,25 @@ return [
                 'retry_sleep_ms' => env('VOICE_STT_RETRY_SLEEP_MS', 250),
             ],
 
+            // whisper.cpp on this server (https://github.com/ggml-org/whisper.cpp):
+            // no key, no audio leaves the machine, any length. Needs ffmpeg,
+            // the whisper-cli binary and a ggml model file, e.g.
+            // ggml-large-v3-turbo-q5_0.bin (good Bangla; set language 'bn',
+            // since 'auto' may write Bangla speech in another script).
+            // A Silero VAD model (ggml-silero-v6.2.0.bin) skips silence.
+            'whisper_cpp' => [
+                'binary' => env('VOICE_WHISPER_CPP_BIN', 'whisper-cli'),
+                'model' => env('VOICE_WHISPER_CPP_MODEL'),
+                'vad_model' => env('VOICE_WHISPER_CPP_VAD_MODEL'),
+                'language' => env('VOICE_WHISPER_CPP_LANGUAGE'),
+                'threads' => env('VOICE_WHISPER_CPP_THREADS', 4),
+                'beam_size' => env('VOICE_WHISPER_CPP_BEAM_SIZE', 5),
+                'ffmpeg' => env('VOICE_FFMPEG_BIN', 'ffmpeg'),
+                'timeout' => env('VOICE_WHISPER_CPP_TIMEOUT', 1800),
+                'max_file_size' => env('VOICE_WHISPER_CPP_MAX_FILE_SIZE', 500 * 1024 * 1024),
+                'extra_args' => [],
+            ],
+
             // Google Cloud Speech-to-Text v1 (synchronous: ~1 minute,
             // 10 MB per turn). Bangla: bn-BD.
             'google' => [
@@ -359,6 +378,71 @@ return [
     | still running; raise both together for slow turns.
     |
     */
+    /*
+    |--------------------------------------------------------------------
+    | Long recordings (Voice::transcribeLong())
+    |--------------------------------------------------------------------
+    |
+    | Providers with a size / length limit get the audio in parts of
+    | chunk_seconds (cut with ffmpeg, 48 kbit/s mono MP3: 10 minutes is
+    | about 3.6 MB). Google's synchronous API takes about 1 minute: use
+    | 'chunk_seconds' => 55 there. whisper.cpp is never cut.
+    |
+    */
+    'long_audio' => [
+        'chunk_seconds' => env('VOICE_LONG_AUDIO_CHUNK_SECONDS', 600),
+        'ffmpeg' => env('VOICE_FFMPEG_BIN', 'ffmpeg'),
+        'ffprobe' => env('VOICE_FFPROBE_BIN', 'ffprobe'),
+        'timeout' => env('VOICE_LONG_AUDIO_TIMEOUT', 900),
+    ],
+
+    /*
+    |--------------------------------------------------------------------
+    | After-call notes (off by default)
+    |--------------------------------------------------------------------
+    |
+    | When a session with at least one caller turn ends, the AI writes
+    | notes into metadata['call_notes']: summary, topic, sentiment
+    | (positive / neutral / negative), follow_up (true / false) and
+    | action_items, then fires Events\CallNotesReady. Runs as a queued
+    | job when your queue is not 'sync'. Also by hand:
+    | Voice::callNotes($session). provider / model: the LaravelEasyAI
+    | provider to use (null = the agent's own LLM, else AI's default).
+    |
+    */
+    'call_notes' => [
+        'enabled' => env('VOICE_CALL_NOTES_ENABLED', false),
+        'provider' => env('VOICE_CALL_NOTES_PROVIDER'),
+        'model' => env('VOICE_CALL_NOTES_MODEL'),
+        'language' => env('VOICE_CALL_NOTES_LANGUAGE'),
+        'connection' => env('VOICE_CALL_NOTES_QUEUE_CONNECTION'),
+        'queue' => env('VOICE_CALL_NOTES_QUEUE'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------
+    | AI voicemail (off by default, needs voice.telephony)
+    |--------------------------------------------------------------------
+    |
+    | The PBX records a message (voice-agent.agi mode=voicemail, e.g. when
+    | nobody answers a transfer) and posts it to
+    | POST {telephony prefix}/voicemail. It is saved as a 'phone' session
+    | (metadata.voicemail = true), written to text with transcribeLong()
+    | and the 'stt' provider here (null = voice.stt.default), given call
+    | notes when 'notes' is on, and Events\VoicemailReceived fires - also
+    | when the text could not be made, so no message is ever lost.
+    |
+    */
+    'voicemail' => [
+        'enabled' => env('VOICE_VOICEMAIL_ENABLED', false),
+        'stt' => env('VOICE_VOICEMAIL_STT'),
+        'language' => env('VOICE_VOICEMAIL_LANGUAGE'),
+        'notes' => env('VOICE_VOICEMAIL_NOTES', true),
+        'max_upload_kb' => env('VOICE_VOICEMAIL_MAX_UPLOAD_KB', 20480),
+        'connection' => env('VOICE_VOICEMAIL_QUEUE_CONNECTION'),
+        'queue' => env('VOICE_VOICEMAIL_QUEUE'),
+    ],
+
     'queue' => [
         'enabled' => env('VOICE_QUEUE_ENABLED', false),
         'connection' => env('VOICE_QUEUE_CONNECTION'),

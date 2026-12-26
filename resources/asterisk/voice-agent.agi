@@ -29,6 +29,12 @@ path in the VOICE_AGI_CONFIG environment variable:
     goodbye_sound = vm-goodbye    ; Asterisk sound played before hanging up on silence
     error_sound = an-error-has-occured
     converter = ffmpeg            ; ffmpeg | sox
+Voicemail (needs VOICE_VOICEMAIL_ENABLED=true in the app):
+    AGI(voice-agent.agi,mode=voicemail,reason=no-answer)
+    plays voicemail_intro_sound (default vm-intro, "leave a message after
+    the tone"; use your own recording for Bangla), records up to
+    voicemail_max_seconds (120) until voicemail_silence_seconds (5) of
+    silence or "#", posts it to /voicemail, plays voicemail_saved_sound.
 
 AGI arguments override the file: AGI(voice-agent.agi,agent=helpdesk,language=bn)
 
@@ -67,6 +73,12 @@ DEFAULTS = {
     "goodbye_sound": "vm-goodbye",
     "error_sound": "an-error-has-occured",
     "converter": "ffmpeg",
+    "mode": "agent",
+    "reason": "",
+    "voicemail_intro_sound": "vm-intro",
+    "voicemail_saved_sound": "auth-thankyou",
+    "voicemail_max_seconds": "120",
+    "voicemail_silence_seconds": "5",
 }
 
 
@@ -113,6 +125,9 @@ class Agi:
 
     def play(self, path_without_extension):
         self.command("STREAM FILE", path_without_extension, '""')
+
+    def record_message(self, path_without_extension, max_ms, silence_s):
+        self.command("RECORD FILE", path_without_extension, "wav", '"#"', max_ms, 0, "BEEP", "s=%d" % silence_s)
 
     def record(self, path_without_extension, max_ms, silence_s):
         self.command("RECORD FILE", path_without_extension, "wav", '"#"', max_ms, 0, "s=%d" % silence_s)
@@ -166,6 +181,19 @@ class Api:
         request = urllib.request.Request(self.base + path, data=body, method="POST")
         request.add_header("Content-Type", "multipart/form-data; boundary=" + boundary)
         request.add_header("Idempotency-Key", idempotency_key)
+        return self._read_json(request)
+
+    def post_form(self, path, fields, audio_path):
+        boundary = "----voiceagi" + uuid.uuid4().hex
+        with open(audio_path, "rb") as handle:
+            audio = handle.read()
+        body = b""
+        for key, value in fields.items():
+            body += ("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (boundary, key, value)).encode()
+        body += (("--%s\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"voicemail.wav\"\r\n"
+                  "Content-Type: audio/wav\r\n\r\n" % boundary).encode() + audio + ("\r\n--%s--\r\n" % boundary).encode())
+        request = urllib.request.Request(self.base + path, data=body, method="POST")
+        request.add_header("Content-Type", "multipart/form-data; boundary=" + boundary)
         return self._read_json(request)
 
     def _read_json(self, request):
@@ -242,10 +270,60 @@ def play_url(agi, api, url, work, name, converter):
     agi.play(os.path.join(work, name))
 
 
+def run_voicemail(agi, settings, api, work):
+    """Record one message and hand it to the app; the caller hears it was saved."""
+    call_id = agi.env.get("agi_uniqueid", uuid.uuid4().hex)
+    agi.command("ANSWER")
+    if settings["voicemail_intro_sound"]:
+        agi.play(settings["voicemail_intro_sound"])
+    recording = os.path.join(work, "voicemail")
+    agi.record_message(recording, int(settings["voicemail_max_seconds"]) * 1000, int(settings["voicemail_silence_seconds"]))
+    if not has_speech(recording + ".wav"):
+        agi.play(settings["goodbye_sound"])
+        return 0
+    fields = {k: v for k, v in {
+        "caller": agi.env.get("agi_callerid", ""),
+        "call_id": call_id,
+        "agent": settings["agent"],
+        "language": settings["language"],
+        "reason": settings["reason"],
+    }.items() if v and v != "unknown"}
+    status, reply = api.post_form("/voicemail", fields, recording + ".wav")
+    if status >= 500:
+        time.sleep(1)
+        status, reply = api.post_form("/voicemail", fields, recording + ".wav")
+    if status != 201:
+        agi.verbose("voice-agent: voicemail not saved (HTTP %s) %s" % (status, reply.get("error", "")))
+        agi.play(settings["error_sound"])
+        return 1
+    agi.verbose("voice-agent: voicemail saved as session %s" % reply.get("session_id"))
+    if settings["voicemail_saved_sound"]:
+        agi.play(settings["voicemail_saved_sound"])
+    agi.play(settings["goodbye_sound"])
+    return 0
+
+
 def run(agi, settings):
     if not settings["base_url"] or not settings["token"]:
         agi.verbose("voice-agent: base_url and token must be set")
         return 1
+    if settings["mode"] == "voicemail":
+        api = Api(settings)
+        work = os.path.join(settings["work_dir"], "vm-" + agi.env.get("agi_uniqueid", uuid.uuid4().hex).replace("/", "_"))
+        os.makedirs(work, exist_ok=True)
+        try:
+            return run_voicemail(agi, settings, api, work)
+        except Hangup:
+            # hung up while recording: what was said so far still counts
+            recording = os.path.join(work, "voicemail.wav")
+            if os.path.exists(recording) and has_speech(recording):
+                try:
+                    api.post_form("/voicemail", {"caller": agi.env.get("agi_callerid", ""), "reason": settings["reason"] or "hangup"}, recording)
+                except Exception:
+                    pass
+            return 0
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
 
     api = Api(settings)
     call_id = agi.env.get("agi_uniqueid", uuid.uuid4().hex)

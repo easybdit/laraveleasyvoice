@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## v0.6.0 — 2026-12-26
+
+All opt-in: nothing changes unless you pick `whisper_cpp`, call the new methods, or set `VOICE_CALL_NOTES_ENABLED` / `VOICE_VOICEMAIL_ENABLED`. No new tables (notes and voicemail use the existing `metadata` column).
+
+### ✨ New
+
+- **`whisper_cpp` speech-to-text** — runs [whisper.cpp](https://github.com/ggml-org/whisper.cpp)'s `whisper-cli` on the same machine: no key, no server, any length, optional Silero VAD, timed segments in `raw['segments']`. Programs are started without a shell (`Support\CommandRunner`), so a file name can never become a command; temp files are always removed.
+- **`Voice::transcribeLong()`** — recordings of any length on any provider: cut with ffmpeg into parts that fit the provider's limits, the end of each part's text passed on as a hint, segments moved to their place in the whole recording.
+- **After-call notes** — summary, topic, sentiment, follow-up and action items in `metadata['call_notes']` when a call ends (`VOICE_CALL_NOTES_ENABLED`), or `Voice::callNotes($session)`; `CallNotesReady` event; works with local Ollama; never breaks the end of a call.
+- **AI voicemail** — `voice-agent.agi mode=voicemail` records a message after a beep (also from callers who hang up mid-message) and posts it to `POST /voice/telephony/voicemail` (`VOICE_VOICEMAIL_ENABLED`); the app writes it to text, makes notes and fires `VoicemailReceived`, also when the text fails, so no message is lost. Example `[voice-voicemail]` dialplan context and a commented "no answer → voicemail" line after a transfer.
+- **`voice:doctor`** checks whisper.cpp (binary, ffmpeg, model file) and ffmpeg for voicemail.
+
+### 🧹 Project
+
+- Python's `__pycache__` folders were committed by mistake; removed and ignored.
+
+### ✅ Tested
+
+- 252 PHPUnit tests and 16 AGI script tests (4 new for voicemail).
+- On a real server: whisper.cpp large-v3-turbo with VAD, a 44-second recording cut into parts by real ffmpeg and transcribed part by part, and call notes from local Ollama (qwen2.5:7b).
+
 ## v0.5.0 — 2026-12-24
 
 Opt-in: nothing changes unless `VOICE_TELEPHONY_ENABLED=true`.

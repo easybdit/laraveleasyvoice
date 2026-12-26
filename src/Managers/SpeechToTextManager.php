@@ -5,6 +5,7 @@ namespace EasyAI\LaravelVoice\Managers;
 use EasyAI\LaravelVoice\Providers\Stt\DeepgramSttProvider;
 use EasyAI\LaravelVoice\Providers\Stt\GoogleSttProvider;
 use EasyAI\LaravelVoice\Providers\Stt\OpenAiSttProvider;
+use EasyAI\LaravelVoice\Providers\Stt\WhisperCppSttProvider;
 use Illuminate\Support\Manager;
 
 class SpeechToTextManager extends Manager
@@ -20,6 +21,7 @@ class SpeechToTextManager extends Manager
         'openai' => OpenAiSttProvider::class,
         'deepgram' => DeepgramSttProvider::class,
         'google' => GoogleSttProvider::class,
+        'whisper_cpp' => WhisperCppSttProvider::class,
     ];
 
     public function getDefaultDriver()

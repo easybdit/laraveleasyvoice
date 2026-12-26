@@ -117,7 +117,7 @@ class FakeAsterisk:
 
     def run(self):
         proc = subprocess.Popen(
-            [sys.executable, SCRIPT],
+            [sys.executable, SCRIPT] + getattr(self, "args", []),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=dict(os.environ, VOICE_AGI_CONFIG=self.config), text=True,
         )
@@ -261,6 +261,45 @@ class VoiceAgentAgiTest(unittest.TestCase):
             self.assertEqual([], app.requests)
         finally:
             app.close()
+
+    # ---- voicemail mode ------------------------------------------------
+
+    def test_voicemail_records_with_a_beep_posts_the_message_and_thanks(self):
+        pbx, code = self.call([(201, {"session_id": 12, "status": "received"})], [True],
+                              extra_config="mode = voicemail\nreason = no-answer\nlanguage = bn\n")
+        self.assertEqual(0, code, pbx.stderr)
+        self.assertEqual("ANSWER", pbx.commands[0])
+        self.assertEqual("vm-intro", pbx.played()[0])
+        record = [c for c in pbx.commands if c.startswith("RECORD FILE")][0]
+        self.assertIn("120000 0 BEEP s=5", record)
+        method, path, headers, body = self.app.posts("/voicemail")[0]
+        self.assertEqual("/voice/telephony/voicemail", path)
+        self.assertEqual("Bearer " + TOKEN, headers["Authorization"])
+        for field in (b'name="caller"\r\n\r\n+8801711000000', b'name="reason"\r\n\r\nno-answer',
+                      b'name="language"\r\n\r\nbn', b'filename="voicemail.wav"', b"RIFF"):
+            self.assertIn(field, body)
+        self.assertEqual(["vm-intro", "auth-thankyou", "vm-goodbye"], pbx.played())
+        self.assertEqual([], self.app.posts("/calls"))
+        self.assertEqual([], self.app.posts("/end"))
+
+    def test_a_silent_voicemail_is_not_sent(self):
+        pbx, code = self.call([], [False], extra_config="mode = voicemail\n")
+        self.assertEqual(0, code)
+        self.assertEqual([], self.app.posts("/voicemail"))
+        self.assertEqual("vm-goodbye", pbx.played()[-1])
+
+    def test_a_failed_voicemail_upload_is_retried_once_then_plays_the_error(self):
+        pbx, code = self.call([(503, {}), (500, {})], [True], extra_config="mode = voicemail\n")
+        self.assertEqual(1, code)
+        self.assertEqual(2, len(self.app.posts("/voicemail")))
+        self.assertEqual("an-error-has-occured", pbx.played()[-1])
+
+    def test_voicemail_mode_from_the_agi_argument(self):
+        self.app = FakeApp([(201, {"session_id": 3})])
+        pbx = FakeAsterisk(self.app.base, [True])
+        pbx.args = ["mode=voicemail"]
+        self.assertEqual(0, pbx.run(), pbx.stderr)
+        self.assertEqual(1, len(self.app.posts("/voicemail")))
 
 
 if __name__ == "__main__":
