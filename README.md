@@ -30,7 +30,7 @@
 
 ## Contents
 
-[Install](#install) · [Quick start](#quick-start) · [Providers](#providers) · [Bangla](#bangla-voice-agent) · [Agent options](#agent-options) · [HTTP API](#http-api-opt-in) · [Queued turns](#queued-turns-opt-in) · [Long replies](#long-replies-spoken-in-pieces-opt-in) · [Browser widget](#browser-widget) · [Realtime](#realtime-voice) · [Phone calls](#phone-calls-through-your-own-pbx-opt-in) · [Cookbook](#cookbook) · [Events](#events) · [Usage and cost](#usage-and-cost) · [Doctor](#setup-check-voicedoctor) · [Security](#security--trust) · [Testing](#testing) · [FAQ](#faq)
+[Install](#install) · [Quick start](#quick-start) · [Providers](#providers) · [Bangla](#bangla-voice-agent) · [Agent options](#agent-options) · [HTTP API](#http-api-opt-in) · [Queued turns](#queued-turns-opt-in) · [Long replies](#long-replies-spoken-in-pieces-opt-in) · [Browser widget](#browser-widget) · [Realtime](#realtime-voice) · [Phone calls](#phone-calls-through-your-own-pbx-opt-in) · [Long recordings, notes, voicemail](#long-recordings-after-call-notes-and-voicemail-opt-in-v06) · [Cookbook](#cookbook) · [Events](#events) · [Usage and cost](#usage-and-cost) · [Doctor](#setup-check-voicedoctor) · [Security](#security--trust) · [Testing](#testing) · [FAQ](#faq)
 
 ## Install
 
@@ -101,6 +101,20 @@ Pick a provider per agent (`->stt('groq')->tts('azure')`) or set the default wit
 | `google` | ✓ | ✓ | `VOICE_GOOGLE_API_KEY` | bn-BD speech recognition, bn-IN voices |
 | `groq` | ✓ | | `VOICE_GROQ_API_KEY` (or `GROQ_API_KEY`) | very fast, cheap Whisper |
 | `local` | ✓ | ✓ | none needed | your own server - no audio leaves your network |
+| `whisper_cpp` | ✓ | | none needed | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) on this machine: no server, any length, timed segments (v0.6) |
+
+**whisper.cpp on the same machine (v0.6).** No API, no key: the package runs `whisper-cli` itself (ffmpeg turns the audio into 16 kHz WAV first). Build whisper.cpp, download a model, then:
+
+```env
+VOICE_STT_PROVIDER=whisper_cpp
+VOICE_WHISPER_CPP_BIN=/opt/whisper.cpp/build/bin/whisper-cli
+VOICE_WHISPER_CPP_MODEL=/opt/whisper.cpp/models/ggml-large-v3-turbo-q5_0.bin
+VOICE_WHISPER_CPP_VAD_MODEL=/opt/whisper.cpp/models/ggml-silero-v6.2.0.bin   # optional: skips silence
+VOICE_WHISPER_CPP_LANGUAGE=bn       # set it for Bangla: on auto, whisper may write Bangla speech in another script
+VOICE_WHISPER_CPP_THREADS=4
+```
+
+`raw['segments']` holds `[start, end, text]` in seconds. Speed depends on the CPU: on a 72-core server with 8 threads, an 11-second clip took about 40 seconds with the large-v3-turbo model (most of it loading the model), so use it for recordings and voicemail rather than live turns, or pick a smaller model. `voice:doctor` checks the binary, ffmpeg and model file.
 
 **Your own server or any proxy.** Any OpenAI-compatible speech server works (for example [Speaches](https://github.com/speaches-ai/speaches) with faster-whisper, or openedai-speech): set `VOICE_LOCAL_STT_URL`, `VOICE_LOCAL_STT_MODEL`, `VOICE_LOCAL_TTS_URL`, `VOICE_LOCAL_TTS_MODEL`, `VOICE_LOCAL_TTS_VOICE`. No `Authorization` header is sent when the key is empty. To add more, give a config entry its type with `'driver'`:
 
@@ -719,6 +733,32 @@ Once the human has actually taken over, call `$agent->completeHandoff($session, 
 
 Every session created through the HTTP API now carries `tenant_id`, and `VoiceSession::isOwnedBy()` enforces it on every subsequent request to that session - a 403 for a mismatched tenant, not just a mismatched user.
 
+## Long recordings, after-call notes and voicemail (opt-in, v0.6)
+
+**Any length:** `Voice::transcribeLong($path, ['language' => 'bn'], 'openai')` - providers with a size or length limit (OpenAI and Groq 25 MB, Google about 1 minute) get the audio in parts cut with ffmpeg (`VOICE_LONG_AUDIO_CHUNK_SECONDS`, default 600, at least 30; 48 kbit/s mono MP3), each with the last words of the part before as a hint, so names stay spelled the same. The result's `raw['parts']` gives each part's start and text, `raw['segments']` the timed segments moved to their place in the whole file. A recording shorter than one part, and `whisper_cpp`, go whole.
+
+**After-call notes:** `VOICE_CALL_NOTES_ENABLED=true` - when a session with something the caller said ends, the AI writes notes into `$session->metadata['call_notes']` and fires `CallNotesReady`:
+
+```php
+['summary' => 'Internet down since morning; technician visits by 4 pm.', 'topic' => 'Outage',
+ 'sentiment' => 'negative', 'follow_up' => true, 'action_items' => ['Technician: visit by 4 pm'], 'generated_at' => '...']
+```
+
+It uses the agent's own LLM provider unless `VOICE_CALL_NOTES_PROVIDER` / `VOICE_CALL_NOTES_MODEL` say otherwise (local Ollama works), writes in the call's language (`VOICE_CALL_NOTES_LANGUAGE` to fix one), and runs as a queued job when your queue is not `sync` (`VOICE_CALL_NOTES_QUEUE_CONNECTION`, `VOICE_CALL_NOTES_QUEUE`). A failing AI never breaks the end of a call: the reason is saved in `metadata['call_notes_error']`. By hand: `Voice::callNotes($session)`. Very long calls are summarized first with LaravelEasyAI 2.24's `AI::summarize()` when installed.
+
+**AI voicemail:** `VOICE_VOICEMAIL_ENABLED=true` (needs the phone setup above). In the dialplan, send callers nobody answers - or out-of-hours calls - to `[voice-voicemail]` (in `extensions_voice.conf`), which runs `AGI(voice-agent.agi,mode=voicemail,reason=no-answer)`: the caller hears `voicemail_intro_sound` (`vm-intro`; record your own for Bangla), a beep, speaks up to `voicemail_max_seconds` (120) until 5 s of quiet or `#`, and hears `voicemail_saved_sound`. A silent recording is not sent; a caller who hangs up mid-message still leaves what they said. The app saves it as an ended `phone` session (`metadata.voicemail = true`, the caller's number, `voicemail_audio_path`), writes it to text with `transcribeLong()` (`VOICE_VOICEMAIL_STT`, default your STT provider), adds call notes (`VOICE_VOICEMAIL_NOTES`, on) and fires `VoicemailReceived($session, $transcript, $notes)` - also when the text could not be made (`$transcript` null, `metadata.voicemail_error` says why), so no message is lost. Hook your ticket or alert there:
+
+```php
+Event::listen(VoicemailReceived::class, function ($e) {
+    Ticket::create(['phone' => $e->session->metadata['caller'] ?? null,
+        'body' => $e->transcript ?? 'Voicemail (no text) - listen to the recording', 'urgent' => $e->notes['follow_up'] ?? true]);
+});
+```
+
+```
+POST /voice/telephony/voicemail   multipart audio=<wav>, caller, call_id, agent, language, reason   -> 201 {"session_id", "status": "received"}
+```
+
 ## Events
 
 All fired through Laravel's `Event` facade, so queue a listener, broadcast or log as you like.
@@ -734,6 +774,8 @@ All fired through Laravel's `Event` facade, so queue a listener, broadcast or lo
 | `TurnRecovered` | a stale turn was taken over by a retry |
 | `HandoffRequested`, `HandoffCompleted` | human handoff |
 | `VoiceError` | a stage (`stt`, `llm`, `tts`) failed |
+| `CallNotesReady` | after-call notes are saved (v0.6) |
+| `VoicemailReceived` | a caller left a voicemail, with its text and notes when they could be made (v0.6) |
 
 ## Usage and cost
 

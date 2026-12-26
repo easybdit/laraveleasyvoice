@@ -203,6 +203,27 @@ class DoctorCommand extends Command
         if (is_string($agent) && $agent !== '' && ! in_array($agent, Voice::registeredAgents(), true)) {
             $this->problem("VOICE_TELEPHONY_AGENT [{$agent}] is not a registered agent", 'Register it with Voice::registerAgent() in a service provider.');
         }
+
+        if (config('voice.voicemail.enabled', false)) {
+            $this->hasProgram((string) config('voice.long_audio.ffmpeg', 'ffmpeg'))
+                ? $this->good('Voicemail on')
+                : $this->caution('Voicemail on, but ffmpeg is not found - long messages cannot be cut for the speech provider', 'Install ffmpeg, or set VOICE_FFMPEG_BIN.');
+        }
+    }
+
+    /** A program name on PATH, or a path to an executable file. */
+    private function hasProgram(string $program): bool
+    {
+        if (str_contains($program, '/')) {
+            return is_file($program) && is_executable($program);
+        }
+        foreach (explode(PATH_SEPARATOR, (string) getenv('PATH')) as $dir) {
+            if ($dir !== '' && is_file($dir.'/'.$program) && is_executable($dir.'/'.$program)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function checkProviders(): void
@@ -249,6 +270,20 @@ class DoctorCommand extends Command
 
         if (! isset($classes[$type])) {
             $this->caution("{$label}: custom driver [{$type}], not checked");
+
+            return;
+        }
+
+        if ($type === 'whisper_cpp') {
+            $model = (string) ($config['model'] ?? '');
+            $binary = (string) ($config['binary'] ?? 'whisper-cli');
+            if ($model === '' || ! is_file($model)) {
+                $this->problem("{$label}: model file not found ({$model})", 'Set VOICE_WHISPER_CPP_MODEL to a ggml model file, e.g. ggml-large-v3-turbo-q5_0.bin.');
+            } elseif (! $this->hasProgram($binary) || ! $this->hasProgram((string) ($config['ffmpeg'] ?? 'ffmpeg'))) {
+                $this->problem("{$label}: {$binary} or ffmpeg not found", 'Build whisper.cpp (whisper-cli) and install ffmpeg, or set VOICE_WHISPER_CPP_BIN / VOICE_FFMPEG_BIN.');
+            } else {
+                $this->good("{$label}: ".basename($model).' on this server');
+            }
 
             return;
         }

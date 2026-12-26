@@ -7,6 +7,10 @@ use EasyAI\LaravelVoice\Contracts\SpeechToTextProvider;
 use EasyAI\LaravelVoice\Contracts\TextToSpeechProvider;
 use EasyAI\LaravelVoice\Managers\SpeechToTextManager;
 use EasyAI\LaravelVoice\Managers\TextToSpeechManager;
+use EasyAI\LaravelVoice\Models\VoiceSession;
+use EasyAI\LaravelVoice\Support\CallNotes;
+use EasyAI\LaravelVoice\Support\LongAudioTranscriber;
+use EasyAI\LaravelVoice\Support\TranscriptionResult;
 
 class VoiceManager
 {
@@ -49,6 +53,28 @@ class VoiceManager
     public function registeredAgents(): array
     {
         return array_keys($this->agentFactories);
+    }
+
+    /**
+     * Text of a recording of any length: providers with a size / length
+     * limit get it in parts (see Support\LongAudioTranscriber and
+     * config('voice.long_audio')). Options: language, prompt,
+     * chunk_seconds, context (default true).
+     */
+    public function transcribeLong(string $audioFilePath, array $options = [], ?string $driver = null): TranscriptionResult
+    {
+        return (new LongAudioTranscriber($this->stt($driver), (array) config('voice.long_audio', [])))
+            ->transcribe($audioFilePath, $options);
+    }
+
+    /**
+     * After-call notes for a session (summary, topic, sentiment,
+     * follow_up, action_items), saved in metadata['call_notes']; null
+     * when the caller said nothing. See config('voice.call_notes').
+     */
+    public function callNotes(VoiceSession $session, array $options = []): ?array
+    {
+        return CallNotes::forSession($session, $options);
     }
 
     public function agent(string $name): VoiceAgent

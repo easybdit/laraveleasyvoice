@@ -8,6 +8,7 @@ use EasyAI\LaravelVoice\Exceptions\ProviderException;
 use EasyAI\LaravelVoice\Exceptions\VoiceException;
 use EasyAI\LaravelVoice\Exceptions\VoiceLimitExceededException;
 use EasyAI\LaravelVoice\Facades\Voice;
+use EasyAI\LaravelVoice\Jobs\ProcessVoicemail;
 use EasyAI\LaravelVoice\Models\VoiceSession;
 use EasyAI\LaravelVoice\Models\VoiceTurn;
 use Illuminate\Http\JsonResponse;
@@ -177,6 +178,60 @@ class VoiceTelephonyController extends Controller
         Voice::agent($session->agent)->endSession($session);
 
         return response()->json(['session_id' => $session->id, 'status' => $session->fresh()->status]);
+    }
+
+    /**
+     * A recorded voicemail from the PBX (voice-agent.agi mode=voicemail). Saved at once as an ended 'phone' session
+     * with metadata.voicemail = true; text, notes and Events\VoicemailReceived follow in ProcessVoicemail.
+     * 404 while config('voice.voicemail.enabled') is off.
+     */
+    public function voicemail(Request $request): JsonResponse
+    {
+        abort_unless(config('voice.voicemail.enabled', false), 404);
+
+        $maxKb = (int) config('voice.voicemail.max_upload_kb', 20480);
+        $validated = $request->validate([
+            'audio' => ['required', 'file', "max:{$maxKb}"],
+            'caller' => ['nullable', 'string', 'max:64'],
+            'call_id' => ['nullable', 'string', 'max:100'],
+            'agent' => ['nullable', 'string', 'max:100'],
+            'language' => ['nullable', 'string', 'max:10'],
+            'reason' => ['nullable', 'string', 'max:40'],
+        ]);
+
+        $upload = $request->file('audio');
+        $extension = strtolower($upload->getClientOriginalExtension() ?: 'wav');
+        if (! in_array($extension, ['wav', 'mp3', 'ogg', 'flac', 'webm', 'gsm'], true)) {
+            return response()->json(['error' => 'Send wav, mp3, ogg, flac or webm audio.'], 422);
+        }
+
+        $caller = self::normalizeNumber($validated['caller'] ?? null);
+        $agent = $validated['agent'] ?? config('voice.telephony.agent');
+        $session = VoiceSession::query()->create([
+            'agent' => is_string($agent) && $agent !== '' ? $agent : null,
+            'provider_stt' => config('voice.voicemail.stt') ?: config('voice.stt.default'),
+            'language' => $validated['language'] ?? config('voice.voicemail.language') ?? config('voice.telephony.language'),
+            'channel' => 'phone',
+            'status' => 'ended',
+            'guest_token' => $caller !== null ? substr(hash_hmac('sha256', 'tel:'.$caller, (string) config('app.key')), 0, 64) : null,
+            'started_at' => now(),
+            'ended_at' => now(),
+            'metadata' => array_filter([
+                'voicemail' => true,
+                'voicemail_status' => 'pending',
+                'voicemail_reason' => $validated['reason'] ?? null,
+                'call_id' => $validated['call_id'] ?? null,
+                'caller' => config('voice.telephony.store_caller_number', true) ? $caller : null,
+            ], fn ($v) => $v !== null && $v !== ''),
+        ]);
+
+        $path = "voice/{$session->id}/voicemail.{$extension}";
+        Storage::disk(config('voice.storage.disk', 'local'))->put($path, (string) file_get_contents($upload->getRealPath()));
+        $session->update(['metadata' => array_merge($session->metadata ?? [], ['voicemail_audio_path' => $path])]);
+
+        ProcessVoicemail::dispatch($session->id);
+
+        return response()->json(['session_id' => $session->id, 'status' => 'received'], 201);
     }
 
     protected function ensurePhoneSession(VoiceSession $session): void

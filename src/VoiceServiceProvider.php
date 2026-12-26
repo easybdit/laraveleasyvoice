@@ -31,6 +31,13 @@ class VoiceServiceProvider extends ServiceProvider
     {
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
 
+        // After-call notes: off unless voice.call_notes.enabled (read per call, so it can be switched at runtime)
+        \Illuminate\Support\Facades\Event::listen(\EasyAI\LaravelVoice\Events\SessionEnded::class, function ($event) {
+            if (config('voice.call_notes.enabled', false) && empty($event->session->metadata['voicemail'])) {
+                \EasyAI\LaravelVoice\Jobs\GenerateCallNotes::dispatch($event->session->id);
+            }
+        });
+
         $middleware = array_merge(
             config('voice.routes.middleware', ['web', 'auth']),
             ['throttle:'.config('voice.routes.throttle', '30,1')],
